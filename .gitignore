@@ -35,3 +35,6 @@ tests/test_proofdemo.py
 # Old demo folder and any key files, never commit
 proofledger-demo/
 *.pem
+
+# Launch drafts, private
+launch/
