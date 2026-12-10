@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proofledger"
+version = "0.1.0"
+description = "Tamper-evident, independently verifiable records of AI decisions, with outside witnesses."
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Piyush Patil" }]
+requires-python = ">=3.10"
+keywords = ["ai", "agents", "audit", "transparency-log", "merkle", "compliance", "provenance"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Security :: Cryptography",
+  "Intended Audience :: Developers",
+]
+# The client and verifier need only these:
+dependencies = ["cryptography>=42", "httpx>=0.27"]
+
+[project.optional-dependencies]
+server = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "sqlalchemy>=2.0", "pydantic>=2.6"]
+postgres = ["psycopg[binary]>=3.1"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+proofledger = "proofledger.cli:main"
+
+[tool.setuptools]
+packages = ["proofledger"]
+
+[tool.setuptools.package-data]
+proofledger = ["console/*"]

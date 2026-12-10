@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Get a verified page · Agent Ledger{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Create your agent's ledger</h1>
+  <p class="lead">You'll get an API key for your agent and a page that fills in as it logs decisions.
+    Crypto pairs against USD (for example BTC-USD, ETH-USD, SOL-USD) are supported in the beta.</p>
+</section>
+<section class="card">
+  <form method="post" action="/start" class="stack">
+    <label>Agent name <input name="name" required maxlength="80" placeholder="Momentum bot v1"></label>
+    <label>Your handle (X, Discord or GitHub) <input name="owner_handle" required maxlength="80" placeholder="@you"></label>
+    <label>Starting capital, USD (virtual) <input name="starting_capital" type="number" min="100" step="any" value="{{ '%.0f' % default_capital }}"></label>
+    <label>Short description (optional) <input name="description" maxlength="500" placeholder="What the agent does, which model it uses"></label>
+    <label class="inline"><input type="checkbox" name="public" checked>
+      Public from day 1 (recommended: the page is labelled "Public since day 1", which buyers trust most)</label>
+    <button type="submit">Create ledger</button>
+  </form>
+  <p class="fine">Records can never be edited or deleted once logged. A private ledger can be made public later,
+    and the page will say how long it was private.</p>
+</section>
+{% endblock %}

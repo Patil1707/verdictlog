@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+.env
+proofledger-demo/
+witness-data/
+*.egg-info/
+build/
+dist/
+
+# Private business research, not for the public repo
+reports/
+research_notes/
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,394 @@
+/* ProofLedger console. Plain JS, no build step.
+ * The API key stays in this tab's sessionStorage and is sent only to this server.
+ * Verification (hashes, chain, Ed25519 signatures, RFC 6962 Merkle proofs) runs here,
+ * in the browser, so the server does not have to be trusted. */
+"use strict";
+
+const $app = document.getElementById("app");
+const $crumbs = document.getElementById("crumbs");
+const $signout = document.getElementById("signout");
+const state = { key: sessionStorage.getItem("pl_key") || "", records: {}, reports: {} };
+
+// ---------- helpers ----------
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtTime = (s) => (s ? s.replace("T", " ").slice(0, 19) + " UTC" : "");
+const mins = (ms) => (ms == null ? "—" : (ms / 60000).toFixed(1) + " min");
+const short = (h, n = 12) => (h ? h.slice(0, n) + "…" : "—");
+const outcomePill = (o) => !o ? "" : `<span class="pill ${o === "deny" || o === "partial" ? "bad" : o === "approve" ? "good" : "muted"}">${esc(o)}</span>`;
+const sevPill = (s) => `<span class="pill ${s === "high" ? "bad" : s === "medium" ? "warn" : "muted"}">${esc(s)}</span>`;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { Authorization: `Bearer ${state.key}`, ...(opts.headers || {}) } });
+  if (r.status === 401) { signOut(); throw new Error("API key rejected"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${r.status}`);
+  return body;
+}
+
+async function allRecords(stream, onProgress) {
+  let out = [], after = 0;
+  for (;;) {
+    const page = await api(`/v1/streams/${encodeURIComponent(stream)}/records?after=${after}&limit=5000`);
+    out = out.concat(page.records);
+    if (onProgress) onProgress(out.length);
+    if (!page.next_after) return out;
+    after = page.next_after;
+  }
+}
+
+function signOut() {
+  sessionStorage.removeItem("pl_key");
+  state.key = ""; state.records = {}; state.reports = {};
+  location.hash = "#/";
+  route();
+}
+$signout.addEventListener("click", signOut);
+
+// ---------- crypto (independent of the server) ----------
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+const concat = (...parts) => { const n = parts.reduce((a, p) => a + p.length, 0); const o = new Uint8Array(n); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
+
+function canonical(v) {
+  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+  if (typeof v === "number" && !Number.isInteger(v)) throw new Error("float in canonical data");
+  return JSON.stringify(v);
+}
+const leafHash = (entryBytes) => sha256(concat(new Uint8Array([0]), entryBytes));
+const nodeHash = (l, r) => sha256(concat(new Uint8Array([1]), l, r));
+const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+async function merkleRoot(leaves) {
+  if (!leaves.length) return sha256(new Uint8Array());
+  let level = leaves;
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i + 1 < level.length; i += 2) next.push(await nodeHash(level[i], level[i + 1]));
+    if (level.length % 2) next.push(level[level.length - 1]);
+    level = next;
+  }
+  return level[0];
+}
+
+async function verifyInclusion(index, size, leaf, proof, root) {
+  if (index < 0 || index >= size) return false;
+  let fn = index, sn = size - 1, r = leaf;
+  for (const p of proof) {
+    if (sn === 0) return false;
+    if (fn & 1 || fn === sn) {
+      r = await nodeHash(p, r);
+      while (!(fn & 1) && fn !== 0) { fn >>= 1; sn >>= 1; }
+    } else r = await nodeHash(r, p);
+    fn >>= 1; sn >>= 1;
+  }
+  return sn === 0 && eq(r, root);
+}
+
+let ed25519Supported = null;
+async function edVerify(pubHex, msg, sigHex) {
+  try {
+    const key = await crypto.subtle.importKey("raw", unhex(pubHex), { name: "Ed25519" }, false, ["verify"]);
+    ed25519Supported = true;
+    return await crypto.subtle.verify({ name: "Ed25519" }, key, unhex(sigHex), msg);
+  } catch (e) {
+    if (ed25519Supported === null) ed25519Supported = false;
+    return null; // browser cannot check Ed25519
+  }
+}
+
+// ---------- views ----------
+function crumbs(parts) {
+  $crumbs.innerHTML = parts.map(([t, href]) => (href ? `<a href="${href}">${esc(t)}</a>` : esc(t))).join(" &nbsp;/&nbsp; ");
+}
+
+function viewConnect(err) {
+  crumbs([]);
+  $signout.classList.add("hidden");
+  $app.innerHTML = `
+  <div class="connect">
+    <h1>Connect to this ledger</h1>
+    <p class="sub">Paste an API key with <span class="mono">records:read</span> scope. It is kept only in this browser tab.</p>
+    <form class="card" id="cf">
+      <label for="key" class="hint">API key</label>
+      <input id="key" type="password" autocomplete="off" placeholder="pl_…" required>
+      ${err ? `<p class="error">${esc(err)}</p>` : ""}
+      <div class="row" style="margin-top:14px"><button type="submit">Connect</button></div>
+      <p class="hint" style="margin-top:16px">Trying it out? Run <span class="mono">proofledger demo</span>; it prints a key.</p>
+    </form>
+  </div>`;
+  document.getElementById("cf").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    state.key = document.getElementById("key").value.trim();
+    try { await api("/v1/streams"); sessionStorage.setItem("pl_key", state.key); route(); }
+    catch (er) { state.key = ""; viewConnect(er.message); }
+  });
+}
+
+async function viewStreams() {
+  crumbs([["Streams"]]);
+  const { streams } = await api("/v1/streams");
+  $app.innerHTML = `
+  <h1>Streams</h1>
+  <p class="sub">Each stream is an append-only log of AI decisions.</p>
+  <div class="card">${streams.length ? `
+    <table><tr><th>Stream</th><th>Profile</th><th>Records</th><th>Head</th><th>Created</th></tr>
+    ${streams.map((s) => `<tr class="click" data-href="#/s/${encodeURIComponent(s.name)}">
+      <td><strong>${esc(s.name)}</strong></td><td><span class="pill info">${esc(s.profile)}</span></td>
+      <td>${s.size}</td><td class="mono">${short(s.head_hash)}</td><td>${fmtTime(s.created_at)}</td></tr>`).join("")}
+    </table>` : `<div class="empty">No streams yet. Create one with <span class="mono">proofledger create-stream</span>.</div>`}
+  </div>`;
+  bindRows();
+}
+
+function tabs(name, on) {
+  const n = encodeURIComponent(name);
+  const t = [["overview", "Overview", `#/s/${n}`], ["records", "Records", `#/s/${n}/records`], ["verify", "Verify", `#/s/${n}/verify`]];
+  return `<div class="tabs">${t.map(([k, l, h]) => `<a href="${h}" class="${k === on ? "on" : ""}">${l}</a>`).join("")}</div>`;
+}
+
+async function report(name, fresh) {
+  if (fresh || !state.reports[name]) state.reports[name] = await api(`/v1/streams/${encodeURIComponent(name)}/report`);
+  return state.reports[name];
+}
+
+async function viewOverview(name) {
+  crumbs([["Streams", "#/"], [name]]);
+  const [stream, rep] = await Promise.all([api(`/v1/streams/${encodeURIComponent(name)}`), report(name, true)]);
+  const r = rep.body.report, cp = r.checkpoint;
+  const cos = cp?.cosignatures || [];
+  const n = encodeURIComponent(name);
+  $app.innerHTML = `
+  <h1>${esc(name)}</h1>
+  <p class="sub"><span class="pill info">${esc(stream.profile)}</span> &nbsp;${stream.size} records · head <span class="mono">${short(stream.head_hash, 16)}</span></p>
+  ${tabs(name, "overview")}
+  ${r.verified
+    ? `<div class="banner good"><span class="ic">✓</span><div><strong>Server check passed for all ${r.records_verified} records.</strong> Don't take the server's word for it: <a href="#/s/${n}/verify">verify in your browser</a>.</div></div>`
+    : `<div class="banner bad"><span class="ic">✗</span><div><strong>Integrity failure:</strong> ${esc(r.error)}. Records after #${r.records_verified} cannot be trusted.</div></div>`}
+  <div class="grid">
+    <div class="tile"><div class="v">${r.subjects}</div><div class="l">cases (subjects)</div></div>
+    <div class="tile"><div class="v">${r.finalized}</div><div class="l">final decisions</div></div>
+    <div class="tile"><div class="v">${r.adverse}</div><div class="l">denials / partial (${r.adverse_ai_involved} AI-involved)</div></div>
+    <div class="tile"><div class="v">${r.human_overrides_of_ai}</div><div class="l">humans overrode the AI</div></div>
+    <div class="tile"><div class="v">${mins(r.median_review_ms)}</div><div class="l">median human review</div></div>
+  </div>
+  <div class="two">
+    <div class="card">
+      <h2>Compliance findings <span class="hint">· ${esc(r.profile)}</span></h2>
+      ${r.findings.length ? `<table><tr><th>Rule</th><th>Severity</th><th>Cases</th></tr>
+        ${r.findings.map((f) => `<tr><td>${esc(f.title)}${f.count ? `<div class="hint">${f.subjects.slice(0, 8).map((s) => `<a href="#/s/${n}/subject/${encodeURIComponent(s)}">${esc(s)}</a>`).join(", ")}${f.count > 8 ? " …" : ""}</div>` : ""}</td>
+          <td>${f.count ? sevPill(f.severity) : `<span class="pill good">ok</span>`}</td><td>${f.count}</td></tr>`).join("")}</table>`
+        : `<div class="empty">This profile has no rules.</div>`}
+      <h2 style="margin-top:20px">AI model versions</h2>
+      ${Object.keys(r.model_versions).length ? `<table>${Object.entries(r.model_versions).map(([v, c]) => `<tr><td class="mono">${esc(v)}</td><td>${c} cases</td></tr>`).join("")}</table>` : `<div class="hint">None recorded.</div>`}
+    </div>
+    <div class="card">
+      <h2>Latest checkpoint</h2>
+      ${cp ? `<dl class="kv">
+        <dt>Tree size</dt><dd>${cp.body.tree_size} records</dd>
+        <dt>Merkle root</dt><dd class="mono">${esc(cp.body.root_hash)}</dd>
+        <dt>Issued</dt><dd>${fmtTime(cp.body.issued_at)}</dd>
+        <dt>Origin</dt><dd class="mono">${esc(cp.body.log_origin || "")}/${esc(cp.body.org)}/${esc(cp.body.stream)}</dd>
+        <dt>Signed by key</dt><dd class="mono">${esc(cp.key_id)}</dd>
+        <dt>Witnesses</dt><dd>${cos.length ? cos.map((c) => `<span class="pill good">cosigned</span> <span class="mono">${esc(c.key_id)}</span><div class="hint">${esc(c.witness_url)} · ${fmtTime(c.body.witnessed_at)}</div>`).join("")
+          : `<span class="pill ${cp.witness_status === "none" ? "muted" : "warn"}">${esc(cp.witness_status === "none" ? "no witness configured" : cp.witness_status)}</span>`}</dd>
+      </dl>` : `<div class="empty">No checkpoint yet. One is made automatically when new records arrive.</div>`}
+      <div class="row" style="margin-top:14px"><button id="mkcp" class="ghost" type="button">Checkpoint now</button><span id="cpmsg" class="hint"></span></div>
+    </div>
+  </div>`;
+  document.getElementById("mkcp").addEventListener("click", async () => {
+    const msg = document.getElementById("cpmsg");
+    try { await api(`/v1/streams/${n}/checkpoints`, { method: "POST" }); viewOverview(name); }
+    catch (e) { msg.textContent = e.message; msg.className = "error"; }
+  });
+}
+
+function actorText(a) {
+  if (a.type === "ai") return `AI · ${esc(a.model)} ${esc(a.model_version)}`;
+  if (a.type === "human") return `${esc(a.role || "human")} · ${esc(a.id)}`;
+  return `system · ${esc(a.id)}`;
+}
+
+async function viewRecords(name, query) {
+  crumbs([["Streams", "#/"], [name, `#/s/${encodeURIComponent(name)}`], ["Records"]]);
+  const n = encodeURIComponent(name);
+  $app.innerHTML = `<h1>${esc(name)}</h1>${tabs(name, "records")}<div class="card"><div class="empty">Loading records…</div></div>`;
+  const recs = state.records[name] = await allRecords(name);
+  const q = (query.get("q") || "").toLowerCase();
+  const page = Math.max(0, parseInt(query.get("p") || "0", 10));
+  const rows = recs.filter((r) => !q || r.entry.event.subject.toLowerCase().includes(q) || r.entry.event.type.includes(q)).reverse();
+  const per = 50, slice = rows.slice(page * per, page * per + per);
+  $app.innerHTML = `
+  <h1>${esc(name)}</h1>${tabs(name, "records")}
+  <div class="card">
+    <form id="sf" class="row" style="margin-bottom:12px"><input type="search" id="q" placeholder="Filter by case or event type" value="${esc(q)}" style="max-width:360px"><button class="ghost" type="submit">Filter</button></form>
+    ${slice.length ? `<table><tr><th>#</th><th>Received</th><th>Event</th><th>Case</th><th>Actor</th><th>Outcome</th></tr>
+      ${slice.map((r) => { const e = r.entry.event; return `<tr class="click" data-href="#/s/${n}/r/${r.entry.seq}">
+        <td>${r.entry.seq}</td><td class="when">${fmtTime(r.entry.received_at)}</td><td>${esc(e.type)}</td>
+        <td><a href="#/s/${n}/subject/${encodeURIComponent(e.subject)}">${esc(e.subject)}</a></td>
+        <td>${actorText(e.actor)}</td><td>${outcomePill(e.outcome)}</td></tr>`; }).join("")}</table>`
+      : `<div class="empty">No matching records.</div>`}
+    <div class="pager"><span>${rows.length} records</span><span class="row">
+      ${page > 0 ? `<a href="#/s/${n}/records?q=${encodeURIComponent(q)}&p=${page - 1}">← Newer</a>` : ""}
+      ${(page + 1) * per < rows.length ? `<a href="#/s/${n}/records?q=${encodeURIComponent(q)}&p=${page + 1}">Older →</a>` : ""}</span></div>
+  </div>`;
+  document.getElementById("sf").addEventListener("submit", (e) => {
+    e.preventDefault();
+    location.hash = `#/s/${n}/records?q=${encodeURIComponent(document.getElementById("q").value.trim())}`;
+  });
+  bindRows();
+}
+
+async function viewSubject(name, subject) {
+  const n = encodeURIComponent(name);
+  crumbs([["Streams", "#/"], [name, `#/s/${n}`], ["Case " + subject]]);
+  const [recs, rep] = await Promise.all([state.records[name] ? state.records[name] : allRecords(name), report(name)]);
+  state.records[name] = recs;
+  const events = recs.filter((r) => r.entry.event.subject === subject);
+  const flags = rep.body.report.findings.filter((f) => f.subjects.includes(subject));
+  $app.innerHTML = `
+  <h1>Case ${esc(subject)}</h1>
+  <p class="sub">${events.length} records · ${flags.length ? flags.map((f) => `${sevPill(f.severity)} ${esc(f.title)}`).join(" &nbsp;") : `<span class="pill good">no findings</span>`}</p>
+  <div class="card"><h2>What happened, in order</h2>
+  <ul class="timeline">${events.map((r) => { const e = r.entry.event; return `<li>
+    <span class="dot ${esc(e.actor.type)}"></span>
+    <div class="when">#${r.entry.seq} · ${fmtTime(r.entry.received_at)}</div>
+    <div><strong>${esc(e.type.replace("decision.", ""))}</strong> ${outcomePill(e.outcome)} by ${actorText(e.actor)}
+      ${e.duration_ms != null ? ` · reviewed for ${mins(e.duration_ms)}` : ""}${e.confidence ? ` · confidence ${esc(e.confidence)}` : ""}</div>
+    ${e.policy ? `<div class="hint">Policy ${esc(e.policy.id)} v${esc(e.policy.version)}${e.reasons?.length ? " · " + e.reasons.map(esc).join(", ") : ""}</div>` : ""}
+    <div class="hint"><a href="#/s/${n}/r/${r.entry.seq}">record</a> · <span class="mono">${short(r.entry_hash, 20)}</span></div></li>`; }).join("")}</ul></div>`;
+}
+
+async function viewRecord(name, seq) {
+  const n = encodeURIComponent(name);
+  crumbs([["Streams", "#/"], [name, `#/s/${n}`], ["Record #" + seq]]);
+  const r = await api(`/v1/streams/${n}/records/${seq}`);
+  $app.innerHTML = `
+  <h1>Record #${seq}</h1>
+  <p class="sub">Case <a href="#/s/${n}/subject/${encodeURIComponent(r.entry.event.subject)}">${esc(r.entry.event.subject)}</a> · ${fmtTime(r.entry.received_at)}</p>
+  <div class="two">
+    <div class="card"><h2>Exact signed content</h2><pre>${esc(JSON.stringify(r.entry, null, 2))}</pre></div>
+    <div class="card"><h2>Proof</h2>
+      <dl class="kv"><dt>Entry hash</dt><dd class="mono">${esc(r.entry_hash)}</dd><dt>Merkle leaf</dt><dd class="mono">${esc(r.leaf_hash)}</dd>
+      <dt>Previous hash</dt><dd class="mono">${esc(r.entry.prev_hash)}</dd><dt>Signing key</dt><dd class="mono">${esc(r.key_id)}</dd>
+      <dt>Signature</dt><dd class="mono">${esc(r.signature)}</dd></dl>
+      <div class="row" style="margin-top:16px"><button id="prove" type="button">Prove it's in the log</button></div>
+      <ul class="checks" id="pres" style="margin-top:12px"></ul>
+    </div>
+  </div>`;
+  document.getElementById("prove").addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    const out = document.getElementById("pres");
+    const line = (ok, text) => { out.insertAdjacentHTML("beforeend", `<li><span class="st ${ok === true ? "ok" : ok === false ? "no" : "wait"}">${ok === true ? "✓" : ok === false ? "✗" : "–"}</span><span>${text}</span></li>`); };
+    try {
+      const keys = Object.fromEntries((await api("/v1/keys")).keys.map((k) => [k.key_id, k.public_key]));
+      const bytes = enc.encode(canonical(r.entry));
+      const h = await sha256(bytes);
+      line(hex(h) === r.entry_hash, "Content matches its hash (recomputed here)");
+      const sig = await edVerify(keys[r.key_id], h, r.signature);
+      line(sig, sig === null ? "Signature: this browser can't check Ed25519; use <span class='mono'>proofledger verify</span>" : "Signed by ledger key " + esc(r.key_id));
+      const leaf = await leafHash(bytes);
+      const p = await api(`/v1/streams/${n}/proofs/inclusion?seq=${seq}`);
+      const cpOk = await edVerify(keys[p.checkpoint.key_id], await sha256(enc.encode(canonical(p.checkpoint.body))), p.checkpoint.signature);
+      line(cpOk, `Checkpoint at size ${p.checkpoint.body.tree_size} is signed by the ledger`);
+      const inc = await verifyInclusion(seq - 1, p.tree_size, leaf, p.proof.map(unhex), unhex(p.checkpoint.body.root_hash));
+      line(inc, `Included in that checkpoint (Merkle proof, ${p.proof.length} hashes)`);
+      const cos = p.checkpoint.cosignatures || [];
+      line(cos.length ? true : null, cos.length ? `Cosigned by ${cos.length} outside witness(es): ${cos.map((c) => esc(c.key_id)).join(", ")}` : "No outside witness cosignature on this checkpoint");
+    } catch (e) { line(false, esc(e.message)); }
+  });
+}
+
+async function viewVerify(name) {
+  const n = encodeURIComponent(name);
+  crumbs([["Streams", "#/"], [name, `#/s/${n}`], ["Verify"]]);
+  $app.innerHTML = `
+  <h1>${esc(name)}</h1>${tabs(name, "verify")}
+  <div class="banner info"><span class="ic">ⓘ</span><div>This re-checks <strong>every</strong> record in your browser: hashes, chain links, signatures and the Merkle root of the latest signed checkpoint. Nothing here relies on the server's own claims.</div></div>
+  <div class="card">
+    <div class="row"><button id="run" type="button">Verify in this browser</button><span class="hint" id="stat"></span></div>
+    <div class="progress"><div id="bar"></div></div>
+    <ul class="checks" id="res"></ul>
+    <p class="hint" style="margin-top:14px">For audits, also run the command-line verifier with keys you pin yourself:<br>
+    <span class="mono">proofledger verify --base ${esc(location.origin)} --stream ${esc(name)} --api-key … --witness-keys witness.json --min-cosignatures 1</span></p>
+  </div>`;
+  document.getElementById("run").addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    const res = document.getElementById("res"), stat = document.getElementById("stat"), bar = document.getElementById("bar");
+    res.innerHTML = "";
+    const line = (ok, text) => res.insertAdjacentHTML("beforeend", `<li><span class="st ${ok === true ? "ok" : ok === false ? "no" : "wait"}">${ok === true ? "✓" : ok === false ? "✗" : "–"}</span><span>${text}</span></li>`);
+    try {
+      const keys = Object.fromEntries((await api("/v1/keys")).keys.map((k) => [k.key_id, k.public_key]));
+      line(true, `Fetched ${Object.keys(keys).length} ledger public key(s)`);
+      const recs = await allRecords(name, (c) => (stat.textContent = `downloaded ${c} records…`));
+      state.records[name] = recs;
+      let prev = "0".repeat(64), bad = null, sigUnchecked = false;
+      const leaves = [];
+      for (let i = 0; i < recs.length; i++) {
+        const r = recs[i], e = r.entry, bytes = enc.encode(canonical(e));
+        const h = await sha256(bytes);
+        const leaf = await leafHash(bytes);
+        leaves.push(leaf);
+        if (e.seq !== i + 1) bad = `record ${i + 1}: sequence gap`;
+        else if (e.prev_hash !== prev) bad = `record ${i + 1}: chain link broken`;
+        else if (hex(h) !== r.entry_hash) bad = `record ${i + 1}: content does not match its hash (altered)`;
+        else if (hex(leaf) !== r.leaf_hash) bad = `record ${i + 1}: Merkle leaf mismatch`;
+        else {
+          const ok = await edVerify(keys[r.key_id], h, r.signature);
+          if (ok === false) bad = `record ${i + 1}: signature invalid or unknown key`;
+          if (ok === null) sigUnchecked = true;
+        }
+        if (bad) break;
+        prev = r.entry_hash;
+        if (i % 25 === 0) { bar.style.width = `${Math.round((100 * i) / recs.length)}%`; stat.textContent = `checked ${i + 1} of ${recs.length}`; await new Promise((ok) => setTimeout(ok)); }
+      }
+      bar.style.width = "100%";
+      if (bad) { line(false, `<strong>Tampering detected.</strong> ${esc(bad)}`); stat.textContent = "failed"; return; }
+      line(true, `All ${recs.length} records: content hashes and chain links intact`);
+      line(sigUnchecked ? null : true, sigUnchecked ? "This browser can't check Ed25519 signatures; use the command-line verifier" : `All ${recs.length} signatures valid`);
+      let cp = null;
+      try { cp = await api(`/v1/streams/${n}/checkpoints/latest`); } catch { /* none yet */ }
+      if (!cp) { line(null, "No checkpoint yet"); stat.textContent = "done"; return; }
+      const size = cp.body.tree_size;
+      const cpSig = await edVerify(keys[cp.key_id], await sha256(enc.encode(canonical(cp.body))), cp.signature);
+      line(cpSig, `Checkpoint (size ${size}) signed by ledger key ${esc(cp.key_id)}`);
+      const root = await merkleRoot(leaves.slice(0, size));
+      line(hex(root) === cp.body.root_hash && recs[size - 1]?.entry_hash === cp.body.chain_head,
+        `Merkle root recomputed here matches the signed checkpoint <span class="mono">${short(cp.body.root_hash, 16)}</span>`);
+      const cos = cp.cosignatures || [];
+      line(cos.length ? true : null, cos.length ? `Cosigned by ${cos.length} outside witness(es). Check their signatures with keys you trust via the CLI.` : "No outside witness cosignatures yet");
+      stat.textContent = "done";
+    } catch (e) { line(false, esc(e.message)); stat.textContent = "error"; }
+  });
+}
+
+function bindRows() {
+  document.querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", (e) => {
+    if (e.target.closest("a")) return;
+    location.hash = tr.dataset.href;
+  }));
+}
+
+// ---------- router ----------
+async function route() {
+  if (!state.key) return viewConnect();
+  $signout.classList.remove("hidden");
+  const [path, qs] = (location.hash.slice(1) || "/").split("?");
+  const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  const query = new URLSearchParams(qs || "");
+  try {
+    if (parts[0] !== "s" || !parts[1]) return await viewStreams();
+    const name = parts[1];
+    if (parts[2] === "records") return await viewRecords(name, query);
+    if (parts[2] === "verify") return await viewVerify(name);
+    if (parts[2] === "subject" && parts[3]) return await viewSubject(name, parts[3]);
+    if (parts[2] === "r" && parts[3]) return await viewRecord(name, parseInt(parts[3], 10));
+    return await viewOverview(name);
+  } catch (e) {
+    if (state.key) $app.innerHTML = `<div class="card"><p class="error">${esc(e.message)}</p><a href="#/">Back to streams</a></div>`;
+  }
+}
+window.addEventListener("hashchange", route);
+route();

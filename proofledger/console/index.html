@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofLedger console</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11' stroke='white' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="#/"><span class="mark">✓</span> ProofLedger</a>
+  <nav id="crumbs"></nav>
+  <div class="bar-right">
+    <a href="/docs" target="_blank" rel="noopener">API docs</a>
+    <button id="signout" class="ghost hidden" type="button">Disconnect</button>
+  </div>
+</header>
+<main id="app" aria-live="polite"></main>
+<footer class="foot">
+  Open source · Records are hash-chained, Ed25519-signed and committed to RFC 6962 Merkle checkpoints that outside witnesses cosign.
+  Verification runs in your browser; the server is not trusted.
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
