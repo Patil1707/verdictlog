@@ -1,13 +1,15 @@
-# ProofLedger
+# Verdictlog
 
-[![tests](https://github.com/Patil1707/proofledger/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/proofledger/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+[![tests](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 
-**Prove what your AI did.** ProofLedger is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
+**Prove what your AI did.** Verdictlog is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
 
 Anyone can verify the records on their own machine, in a browser or with the CLI, without trusting the server.
 
+![Verdictlog console: compliance findings, a case timeline, an inclusion proof and in-browser verification](docs/images/console.gif)
+
 ```
- your AI agent ──► ProofLedger ──► signed checkpoints ──► outside witness cosigns
+ your AI agent ──► Verdictlog ──► signed checkpoints ──► outside witness cosigns
                        │
                        └──► auditor / regulator / customer verifies independently
 ```
@@ -20,13 +22,13 @@ AI agents now approve claims, screen applicants, move money and send emails. Whe
 - Which model and policy version was used?
 - Can you prove the log wasn't edited afterwards?
 
-Ordinary logs can be edited by anyone with database access. ProofLedger records can't be changed without detection.
+Ordinary logs can be edited by anyone with database access. Verdictlog records can't be changed without detection.
 
 ## 5-minute quickstart
 
 ```bash
 pip install -e ".[server]"        # from a clone of this repo
-proofledger demo                  # sample data + web console
+verdictlog demo                  # sample data + web console
 ```
 
 Open the printed URL and paste the printed API key. You'll see:
@@ -38,12 +40,12 @@ Open the printed URL and paste the printed API key. You'll see:
 ## Log decisions from your agent
 
 ```python
-from proofledger.client import ProofLedger, Fingerprinter
+from verdictlog.client import Verdictlog, Fingerprinter
 
-pl = ProofLedger(api_key="pl_...", base_url="http://localhost:8030")
+vl = Verdictlog(api_key="vl_...", base_url="http://localhost:8030")
 fp = Fingerprinter(secret=MY_32_BYTE_SECRET)          # keep this secret on your side
 
-pl.log("prior-auth", {
+vl.log("prior-auth", {
     "type": "decision.proposed",
     "subject": "case-8812",                             # a pseudonymous reference, never a name
     "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
@@ -56,10 +58,60 @@ pl.log("prior-auth", {
 
 Retries are safe: each call carries an idempotency key. Use `log_batch` for up to 500 events at once.
 
+## Record agents automatically
+
+### LangChain / LangGraph
+
+```bash
+pip install -e ".[langchain]"
+```
+
+```python
+from verdictlog.client import Verdictlog, Fingerprinter
+from verdictlog.integrations.langchain import VerdictlogCallbackHandler
+
+handler = VerdictlogCallbackHandler(
+    Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="support-agent", agent_id="support-agent",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
+    fail_closed=True,          # a tool does not run if its request can't be recorded
+)
+agent.invoke({"messages": [...]}, config={"callbacks": [handler]})
+```
+
+Every tool call is logged as `action.requested` before it runs and `action.executed` after it returns. Every model call is logged with its model name. Arguments, results, prompts and responses are stored only as fingerprints.
+
+### MCP: record every tool call, from any agent
+
+Put the recording proxy in front of any MCP server. The agent sees the same tools, and every call goes on the record first:
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "verdictlog",
+      "args": ["mcp-proxy", "--stream", "agent-actions", "--agent-id", "claude-desktop",
+               "--fail-closed", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/data"],
+      "env": {"VL_API_KEY": "vl_...", "VL_BASE_URL": "http://localhost:8030",
+              "VL_FINGERPRINT_SECRET": "at-least-32-characters-kept-on-your-side"}
+    }
+  }
+}
+```
+
+This works in Claude Desktop, Cursor and any other MCP client (`pip install -e ".[mcp]"`). With `--fail-closed`, a call that can't be recorded is refused, so nothing the agent does is off the record. The agent can't edit what was logged.
+
+There is also an MCP server that gives an agent tools to log its own decisions and check the record (`record_decision`, `compliance_report`, `verify_log`):
+
+```json
+{"command": "verdictlog", "args": ["mcp-server", "--stream", "prior-auth", "--agent-id", "pa-agent",
+ "--model", "claude", "--model-version", "2026-06"], "env": {"VL_API_KEY": "vl_..."}}
+```
+
 ## Verify independently
 
 ```bash
-proofledger verify --base http://localhost:8030 --stream prior-auth --api-key pl_... \
+verdictlog verify --base http://localhost:8030 --stream prior-auth --api-key vl_... \
     --keys ledger_keys.json --witness-keys witness_keys.json --min-cosignatures 1
 ```
 
@@ -67,31 +119,43 @@ This checks every record's hash, chain link and signature, the checkpoint signat
 
 ## Run it for real
 
+### With Docker
+
 ```bash
-proofledger create-org acme "Acme Health"
-proofledger create-stream acme prior-auth --profile us.prior_auth.v1
-proofledger create-key acme --scopes events:write records:read checkpoints:write
-proofledger serve --port 8030
+docker compose up -d                       # ledger on Postgres plus an outside witness
+docker compose exec ledger verdictlog create-org acme "Acme Health"
+docker compose exec ledger verdictlog create-key acme --scopes events:write records:read checkpoints:write streams:admin
+```
+
+Open http://localhost:8030. The compose file is for trials: its witness trusts the ledger's key on first start. In production, run the witness on separate infrastructure and pass the key with `--trust`.
+
+### Without Docker
+
+```bash
+verdictlog create-org acme "Acme Health"
+verdictlog create-stream acme prior-auth --profile us.prior_auth.v1
+verdictlog create-key acme --scopes events:write records:read checkpoints:write
+verdictlog serve --port 8030
 ```
 
 Settings come from environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PL_DATABASE_URL` | `sqlite:///./data/proofledger.db` | SQLite or Postgres (`pip install -e ".[postgres]"`) |
-| `PL_KEYS_DIR` | `./data/proofledger_keys` | Ed25519 signing keys (rotate with `proofledger rotate-signing-key`) |
-| `PL_LOG_ORIGIN` | `localhost` | This deployment's public name, included in every checkpoint |
-| `PL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a new checkpoint |
-| `PL_WITNESS_URLS` | (none) | Comma-separated outside witnesses |
-| `PL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
+| `VL_DATABASE_URL` | `sqlite:///./data/verdictlog.db` | SQLite or Postgres (`pip install -e ".[postgres]"`) |
+| `VL_KEYS_DIR` | `./data/verdictlog_keys` | Ed25519 signing keys (rotate with `verdictlog rotate-signing-key`) |
+| `VL_LOG_ORIGIN` | `localhost` | This deployment's public name, included in every checkpoint |
+| `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a new checkpoint |
+| `VL_WITNESS_URLS` | (none) | Comma-separated outside witnesses |
+| `VL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
 
 ### Outside witness
 
 Run a witness on separate infrastructure, ideally operated by another party such as a customer, auditor or insurer:
 
 ```bash
-proofledger witness --trust <ledger public key hex> --port 8040
-export PL_WITNESS_URLS=http://witness-host:8040
+verdictlog witness --trust <ledger public key hex> --port 8040
+export VL_WITNESS_URLS=http://witness-host:8040
 ```
 
 The witness:
@@ -108,7 +172,7 @@ The witness:
 | Log | RFC 6962 / 9162 Merkle tree with signed checkpoints, inclusion proofs and consistency proofs (the Certificate Transparency design) |
 | Witnessing | Cosigning witnesses in the transparency-log model (as in Sigsum and C2SP tlog-witness) |
 | Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side |
-| Event spec | [`proofledger.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`) |
+| Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`) |
 
 Read the full [specification](docs/SPEC.md).
 
@@ -132,17 +196,19 @@ Version 0.1, early. The cryptography and proofs are tested against an independen
 
 Not yet done:
 
-- a Postgres CI run and Alembic migrations
+- Alembic database migrations
 - RFC 3161 timestamping as a second witness type
 - KMS/HSM key storage
 - stored Merkle nodes for very large streams
-- a Docker image for the service
+
+Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 
 ## Development
 
 ```bash
 pip install -e ".[server,dev]"
-pytest
+pytest                                                   # SQLite
+VL_TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/postgres pytest   # also Postgres
 ```
 
 ## License

@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    database_url: str = "sqlite:///./data/proofledger.db"
-    keys_dir: str = "./data/proofledger_keys"
+    database_url: str = "sqlite:///./data/verdictlog.db"
+    keys_dir: str = "./data/verdictlog_keys"
     checkpoint_interval_seconds: int = 60   # 0 disables the background checkpointer
     log_origin: str = "localhost"           # this deployment's public name; goes into every checkpoint
     witness_urls: tuple = ()                # outside witnesses that cosign checkpoints
@@ -17,7 +17,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         def get(name, default):
-            return os.environ.get(f"PL_{name.upper()}", default)
+            return os.environ.get(f"VL_{name.upper()}", default)
         return cls(
             database_url=get("database_url", cls.database_url),
             keys_dir=get("keys_dir", cls.keys_dir),

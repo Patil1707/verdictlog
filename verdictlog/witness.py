@@ -13,7 +13,7 @@ Transparency monitors and Sigsum / C2SP tlog-witness):
 The witness should be run by a different party than the log operator
 (a customer, insurer, auditor or partner) on separate infrastructure.
 
-Run:  PLW_TRUSTED_LOG_KEYS=<hex>[,<hex>...] python -m uvicorn proofledger.witness:get_app --factory --port 8040
+Run:  VLW_TRUSTED_LOG_KEYS=<hex>[,<hex>...] python -m uvicorn verdictlog.witness:get_app --factory --port 8040
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from .canonical import canonical_bytes
 from .db import make_engine
 from .keys import KeyRing, key_id_for, verify
 
-log = logging.getLogger("proofledger.witness")
+log = logging.getLogger("verdictlog.witness")
 
 
 class WBase(DeclarativeBase):
@@ -98,7 +98,7 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
     keys = KeyRing(keys_dir)
     trusted = {key_id_for(bytes.fromhex(k)): k for k in trusted_log_keys if k}
     lock = threading.Lock()
-    app = FastAPI(title="ProofLedger witness", version="1")
+    app = FastAPI(title="Verdictlog witness", version="1")
 
     def get_session():
         with SessionLocal() as s:
@@ -181,8 +181,8 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
 
 def get_app() -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    trusted = [k.strip() for k in os.environ.get("PLW_TRUSTED_LOG_KEYS", "").split(",") if k.strip()]
+    trusted = [k.strip() for k in os.environ.get("VLW_TRUSTED_LOG_KEYS", "").split(",") if k.strip()]
     if not trusted:
-        raise SystemExit("set PLW_TRUSTED_LOG_KEYS to the log's public key(s) (hex, comma-separated)")
-    return create_witness_app(os.environ.get("PLW_DATABASE_URL", "sqlite:///./data/witness.db"),
-                              os.environ.get("PLW_KEYS_DIR", "./data/witness_keys"), trusted)
+        raise SystemExit("set VLW_TRUSTED_LOG_KEYS to the log's public key(s) (hex, comma-separated)")
+    return create_witness_app(os.environ.get("VLW_DATABASE_URL", "sqlite:///./data/witness.db"),
+                              os.environ.get("VLW_KEYS_DIR", "./data/witness_keys"), trusted)

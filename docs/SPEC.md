@@ -1,14 +1,14 @@
-# ProofLedger specification, v1
+# Verdictlog specification, v1
 
 Status: draft 1 (0.1.0). The key words MUST, SHOULD and MAY are used as in RFC 2119.
 
-## 1. Events: `proofledger.event/v1`
+## 1. Events: `verdictlog.event/v1`
 
 An event describes one step of an AI-assisted decision.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `spec` | `"proofledger.event/v1"` | added by the server | |
+| `spec` | `"verdictlog.event/v1"` | added by the server | |
 | `type` | `decision.proposed` / `decision.reviewed` / `decision.finalized` / `decision.notified` / `action.requested` / `action.executed` | yes | `action.requested` is logged before a tool runs, `action.executed` after |
 | `subject` | string, `[A-Za-z0-9._:/@-]{1,128}` | yes | Pseudonymous case reference. MUST NOT contain personal data. |
 | `actor` | `{type: ai\|human\|system, id, role?, model?, model_version?}` | yes | `ai` actors MUST include `model` and `model_version`. |

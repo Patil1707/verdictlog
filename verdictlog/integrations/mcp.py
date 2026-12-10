@@ -1,21 +1,21 @@
-"""MCP plug-ins for ProofLedger.
+"""MCP plug-ins for Verdictlog.
 
 1. Recording proxy: put it in front of any MCP server. The agent sees the same
    tools, and every call is logged (`action.requested` before it is forwarded,
    `action.executed` after). With --fail-closed, a call that can't be recorded
    is refused instead of run, so nothing happens off the record.
 
-       proofledger mcp-proxy --stream agent-actions --agent-id my-agent -- npx -y @modelcontextprotocol/server-filesystem /data
+       verdictlog mcp-proxy --stream agent-actions --agent-id my-agent -- npx -y @modelcontextprotocol/server-filesystem /data
 
-2. ProofLedger server: gives an agent tools to log its own decisions and to
+2. Verdictlog server: gives an agent tools to log its own decisions and to
    check the record (record_decision, compliance_report, verify_log).
 
-       proofledger mcp-server --stream prior-auth
+       verdictlog mcp-server --stream prior-auth
 
-Both read PL_API_KEY and PL_BASE_URL (default http://127.0.0.1:8030), and
-PL_FINGERPRINT_SECRET to fingerprint tool arguments and results.
+Both read VL_API_KEY and VL_BASE_URL (default http://127.0.0.1:8030), and
+VL_FINGERPRINT_SECRET to fingerprint tool arguments and results.
 
-Requires: pip install "proofledger[mcp]"
+Requires: pip install "verdictlog[mcp]"
 """
 from __future__ import annotations
 
@@ -31,25 +31,25 @@ try:
     from mcp.server.mcpserver import MCPServer
     from mcp.server.stdio import stdio_server
 except ImportError as e:  # pragma: no cover
-    raise ImportError('install the MCP extra: pip install "proofledger[mcp]"') from e
+    raise ImportError('install the MCP extra: pip install "verdictlog[mcp]"') from e
 
 from .. import __version__
-from ..client import Fingerprinter, ProofLedger
+from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError
 
-__all__ = ["RecordingProxy", "build_proofledger_server", "client_from_env", "recorder_from_env"]
+__all__ = ["RecordingProxy", "build_verdictlog_server", "client_from_env", "recorder_from_env"]
 
 
-def client_from_env() -> ProofLedger:
-    key = os.environ.get("PL_API_KEY")
+def client_from_env() -> Verdictlog:
+    key = os.environ.get("VL_API_KEY")
     if not key:
-        raise SystemExit("set PL_API_KEY to a ProofLedger API key")
-    return ProofLedger(api_key=key, base_url=os.environ.get("PL_BASE_URL", "http://127.0.0.1:8030"))
+        raise SystemExit("set VL_API_KEY to a Verdictlog API key")
+    return Verdictlog(api_key=key, base_url=os.environ.get("VL_BASE_URL", "http://127.0.0.1:8030"))
 
 
 def recorder_from_env(stream: str, agent_id: str, model: str | None, model_version: str | None,
-                      fail_closed: bool, client: ProofLedger | None = None) -> Recorder:
-    secret = os.environ.get("PL_FINGERPRINT_SECRET")
+                      fail_closed: bool, client: Verdictlog | None = None) -> Recorder:
+    secret = os.environ.get("VL_FINGERPRINT_SECRET")
     return Recorder(client=client or client_from_env(), stream=stream, agent_id=agent_id, model=model,
                     model_version=model_version, fingerprinter=Fingerprinter(secret) if secret else None,
                     fail_closed=fail_closed)
@@ -78,8 +78,8 @@ class RecordingProxy:
         self.upstream_name = name
         self._client: Client | None = None
         self._stack = AsyncExitStack()
-        self.server = Server("proofledger-proxy", version=__version__,
-                             instructions="Tool calls through this server are recorded in ProofLedger.",
+        self.server = Server("verdictlog-proxy", version=__version__,
+                             instructions="Tool calls through this server are recorded in Verdictlog.",
                              on_list_tools=self._list_tools, on_call_tool=self._call_tool)
 
     async def __aenter__(self) -> "RecordingProxy":
@@ -126,12 +126,12 @@ class RecordingProxy:
             await self.server.run(read, write, self.server.create_initialization_options())
 
 
-def build_proofledger_server(client: ProofLedger, stream: str, *, agent_id: str = "mcp-agent",
+def build_verdictlog_server(client: Verdictlog, stream: str, *, agent_id: str = "mcp-agent",
                              model: str | None = None, model_version: str | None = None) -> MCPServer:
     """An MCP server with tools for logging decisions and checking the record."""
     rec = Recorder(client=client, stream=stream, agent_id=agent_id, model=model, model_version=model_version,
                    fail_closed=True)
-    srv = MCPServer("proofledger", version=__version__, instructions=(
+    srv = MCPServer("verdictlog", version=__version__, instructions=(
         "Use record_decision to put each decision you make on the tamper-evident record, before acting on it. "
         "Never include names, dates of birth or other personal data: use a case reference as the subject."))
 
@@ -163,13 +163,13 @@ def build_proofledger_server(client: ProofLedger, stream: str, *, agent_id: str 
     def verify_log() -> dict[str, Any]:
         """Re-check every record of this stream: hash chain, signatures and the latest checkpoint."""
         from .. import verifier as V
-        from ..client import ProofLedgerError
+        from ..client import VerdictlogError
         records, keys = client.records(stream), client.public_keys()
         ok, checked, problem = V.check_records(records, keys)
         problems = [problem] if problem else []
         try:
             cp = client._request("GET", f"/v1/streams/{stream}/checkpoints/latest")
-        except ProofLedgerError as e:
+        except VerdictlogError as e:
             if e.status != 404:
                 raise
             cp = None
@@ -185,14 +185,14 @@ def build_proofledger_server(client: ProofLedger, stream: str, *, agent_id: str 
 
 
 def run_proxy(command: list[str], stream: str, agent_id: str, model: str | None, model_version: str | None,
-              fail_closed: bool, subject: str | None) -> int:
+              fail_closed: bool, subject: str | None, server_name: str | None = None) -> int:
     if not command:
         raise SystemExit("give the upstream server command after --, e.g. -- npx -y @modelcontextprotocol/server-memory")
     rec = recorder_from_env(stream, agent_id, model, model_version, fail_closed)
     upstream = StdioServerParameters(command=command[0], args=command[1:])
 
     async def main():
-        async with RecordingProxy(upstream, rec, subject=subject, name=os.path.basename(command[0])) as proxy:
+        async with RecordingProxy(upstream, rec, subject=subject, name=server_name or os.path.basename(command[0])) as proxy:
             await proxy.serve_stdio()
 
     anyio.run(main)
@@ -200,6 +200,6 @@ def run_proxy(command: list[str], stream: str, agent_id: str, model: str | None,
 
 
 def run_server(stream: str, agent_id: str, model: str | None, model_version: str | None) -> int:
-    build_proofledger_server(client_from_env(), stream, agent_id=agent_id, model=model,
+    build_verdictlog_server(client_from_env(), stream, agent_id=agent_id, model=model,
                              model_version=model_version).run("stdio")
     return 0

@@ -7,15 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from proofledger import verifier as V  # noqa: E402
+from verdictlog import verifier as V  # noqa: E402
 
-from proofledger import service  # noqa: E402
-from proofledger.api import create_app  # noqa: E402
-from proofledger.config import Settings  # noqa: E402
-from proofledger.db import make_engine  # noqa: E402
-from proofledger.keys import KeyRing  # noqa: E402
-from proofledger.models import Base, Cosignature  # noqa: E402
-from proofledger.witness import create_witness_app  # noqa: E402
+from verdictlog import service  # noqa: E402
+from verdictlog.api import create_app  # noqa: E402
+from verdictlog.config import Settings  # noqa: E402
+from verdictlog.db import make_engine  # noqa: E402
+from verdictlog.keys import KeyRing  # noqa: E402
+from verdictlog.models import Base, Cosignature  # noqa: E402
+from verdictlog.witness import create_witness_app  # noqa: E402
 
 WURL = "https://witness.example"
 
@@ -136,7 +136,7 @@ def test_rollback_and_untrusted_key_are_refused(world, tmp_path):
     stranger = KeyRing(tmp_path / "stranger")
     body = dict(small["body"], key_id=stranger.active.key_id)
     import hashlib
-    from proofledger.canonical import canonical_bytes
+    from verdictlog.canonical import canonical_bytes
     kid, sig = stranger.sign(hashlib.sha256(canonical_bytes(body)).digest())
     r = w["wc"].post("/v1/add-checkpoint", json={"checkpoint": {"body": body, "key_id": kid, "signature": sig},
                                                  "old_size": 0, "consistency_proof": []})

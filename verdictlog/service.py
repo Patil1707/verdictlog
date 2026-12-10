@@ -69,11 +69,11 @@ def create_api_key(s: Session, org: Org, scopes: list[str], label: str = "") -> 
     s.add(ApiKey(org_id=org.id, prefix=prefix, secret_hash=sha256_hex(secret.encode()), scopes=sorted(set(scopes)),
                  label=label, created_at=utcnow()))
     s.flush()
-    return f"pl_{prefix}_{secret}"
+    return f"vl_{prefix}_{secret}"
 
 
 def authenticate(s: Session, token: str) -> tuple[Org, ApiKey] | None:
-    m = re.fullmatch(r"pl_([0-9a-f]{12})_([A-Za-z0-9_-]{20,})", token or "")
+    m = re.fullmatch(r"vl_([0-9a-f]{12})_([A-Za-z0-9_-]{20,})", token or "")
     if not m:
         return None
     key = s.scalars(select(ApiKey).where(ApiKey.prefix == m.group(1))).first()

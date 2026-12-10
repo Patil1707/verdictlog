@@ -1,6 +1,6 @@
-"""ProofLedger HTTP API (v1).
+"""Verdictlog HTTP API (v1).
 
-Run:  python -m uvicorn proofledger.api:get_app --factory --port 8030
+Run:  python -m uvicorn verdictlog.api:get_app --factory --port 8030
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from .keys import KeyRing, verify
 from .models import Base, Org, Stream
 from .profiles import PROFILES, summarize
 
-log = logging.getLogger("proofledger")
+log = logging.getLogger("verdictlog")
 
 
 class StreamIn(BaseModel):
@@ -158,7 +158,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         if task:
             task.cancel()
 
-    app = FastAPI(title="ProofLedger", version=__version__, lifespan=lifespan,
+    app = FastAPI(title="Verdictlog", version=__version__, lifespan=lifespan,
                   description="Tamper-evident, independently verifiable records of AI decisions.")
     app.state.checkpoint_all = checkpoint_all
 

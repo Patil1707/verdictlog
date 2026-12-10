@@ -5,13 +5,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from proofledger import service
-from proofledger import verifier as V
-from proofledger.api import create_app
-from proofledger.client import Fingerprinter, ProofLedger
-from proofledger.config import Settings
-from proofledger.db import make_engine
-from proofledger.models import Base
+from verdictlog import service
+from verdictlog import verifier as V
+from verdictlog.api import create_app
+from verdictlog.client import Fingerprinter, Verdictlog
+from verdictlog.config import Settings
+from verdictlog.db import make_engine
+from verdictlog.models import Base
 
 SECRET = "s" * 32
 STREAM = "agent-actions"
@@ -32,7 +32,7 @@ def ledger(tmp_path):
     assert tc.post("/v1/streams", json={"name": STREAM, "profile": "generic.v1"}).status_code == 201
 
     def client(api_key=key):
-        pl = ProofLedger(api_key=api_key, base_url="http://testserver", retries=0)
+        pl = Verdictlog(api_key=api_key, base_url="http://testserver", retries=0)
         pl._http = TestClient(app, headers={"Authorization": f"Bearer {api_key}"})
         return pl
 
@@ -53,7 +53,7 @@ lc = pytest.importorskip("langchain_core")
 from langchain_core.language_models.fake_chat_models import FakeListChatModel  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
 
-from proofledger.integrations.langchain import ProofLedgerCallbackHandler, RecordingError  # noqa: E402
+from verdictlog.integrations.langchain import VerdictlogCallbackHandler, RecordingError  # noqa: E402
 
 
 def make_tools():
@@ -76,7 +76,7 @@ def make_tools():
 def test_langchain_records_tool_calls_with_fingerprints(ledger):
     refund, _, calls = make_tools()
     fp = Fingerprinter(SECRET)
-    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM, agent_id="support-bot", fingerprinter=fp,
+    h = VerdictlogCallbackHandler(ledger["client"](), STREAM, agent_id="support-bot", fingerprinter=fp,
                                    model="gpt-x", model_version="2026-06")
     assert refund.invoke({"order_id": "A1", "amount": 5}, config={"callbacks": [h]}) == "refunded 5 on A1"
     assert calls == ["A1"]
@@ -92,7 +92,7 @@ def test_langchain_records_tool_calls_with_fingerprints(ledger):
 
 def test_langchain_records_tool_errors(ledger):
     _, broken, _ = make_tools()
-    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM)
+    h = VerdictlogCallbackHandler(ledger["client"](), STREAM)
     with pytest.raises(ValueError):
         broken.invoke({"x": "y"}, config={"callbacks": [h]})
     done = ledger["events"]()[-1]
@@ -102,7 +102,7 @@ def test_langchain_records_tool_errors(ledger):
 
 def test_langchain_fail_closed_blocks_the_tool(ledger):
     refund, _, calls = make_tools()
-    h = ProofLedgerCallbackHandler(ledger["client"]("pl_000000000000_wrongkey"), STREAM, fail_closed=True)
+    h = VerdictlogCallbackHandler(ledger["client"]("vl_000000000000_wrongkey"), STREAM, fail_closed=True)
     with pytest.raises(RecordingError):
         refund.invoke({"order_id": "A2", "amount": 1}, config={"callbacks": [h]})
     assert calls == []                      # the refund never ran
@@ -110,7 +110,7 @@ def test_langchain_fail_closed_blocks_the_tool(ledger):
 
 def test_langchain_fail_open_keeps_working(ledger, caplog):
     refund, _, calls = make_tools()
-    h = ProofLedgerCallbackHandler(ledger["client"]("pl_000000000000_wrongkey"), STREAM)
+    h = VerdictlogCallbackHandler(ledger["client"]("vl_000000000000_wrongkey"), STREAM)
     assert refund.invoke({"order_id": "A3", "amount": 1}, config={"callbacks": [h]})
     assert calls == ["A3"] and "could not record" in caplog.text
 
@@ -118,7 +118,7 @@ def test_langchain_fail_open_keeps_working(ledger, caplog):
 def test_langchain_records_model_calls(ledger):
     model = FakeListChatModel(responses=["approve"])
     fp = Fingerprinter(SECRET)
-    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM, fingerprinter=fp, model="fake-model")
+    h = VerdictlogCallbackHandler(ledger["client"](), STREAM, fingerprinter=fp, model="fake-model")
     assert model.invoke("Should we approve?", config={"callbacks": [h]}).content == "approve"
     ev = ledger["events"]()[-1]
     assert ev["type"] == "action.executed" and ev["attrs"]["kind"] == "llm_call"
@@ -131,8 +131,8 @@ pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
-from proofledger.integrations._recorder import Recorder  # noqa: E402
-from proofledger.integrations.mcp import RecordingProxy, build_proofledger_server  # noqa: E402
+from verdictlog.integrations._recorder import Recorder  # noqa: E402
+from verdictlog.integrations.mcp import RecordingProxy, build_verdictlog_server  # noqa: E402
 
 
 def make_upstream():
@@ -187,14 +187,14 @@ def test_mcp_proxy_forwards_and_records_every_call(ledger):
 
 
 def test_mcp_proxy_fail_closed_refuses_unrecorded_calls(ledger):
-    rec = Recorder(ledger["client"]("pl_000000000000_wrongkey"), STREAM, fail_closed=True)
+    rec = Recorder(ledger["client"]("vl_000000000000_wrongkey"), STREAM, fail_closed=True)
     _, out, calls = run_through_proxy(rec, ("delete_file", {"path": "/etc/important"}))
     assert calls == []                                          # the delete never reached the server
     assert out[0].is_error and "Refused" in out[0].content[0].text
 
 
 def test_mcp_server_tools_log_and_verify(ledger):
-    srv = build_proofledger_server(ledger["client"](), STREAM, agent_id="pa-agent", model="pa-model",
+    srv = build_verdictlog_server(ledger["client"](), STREAM, agent_id="pa-agent", model="pa-model",
                                    model_version="2.4")
 
     async def main():

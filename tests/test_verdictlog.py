@@ -8,14 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from proofledger import verifier as V  # noqa: E402
+from verdictlog import verifier as V  # noqa: E402
 
-from proofledger import merkle, service  # noqa: E402
-from proofledger.api import create_app  # noqa: E402
-from proofledger.config import Settings  # noqa: E402
-from proofledger.db import make_engine  # noqa: E402
-from proofledger.keys import KeyRing  # noqa: E402
-from proofledger.models import Base, Record  # noqa: E402
+from verdictlog import merkle, service  # noqa: E402
+from verdictlog.api import create_app  # noqa: E402
+from verdictlog.config import Settings  # noqa: E402
+from verdictlog.db import make_engine  # noqa: E402
+from verdictlog.keys import KeyRing  # noqa: E402
+from verdictlog.models import Base, Record  # noqa: E402
 
 
 # ---------- Merkle: brute force against the independent verifier ----------
@@ -126,7 +126,7 @@ def test_auth_scopes_and_tenant_isolation(env):
     assert c.post("/v1/streams/prior-auth/events", json=ai_deny(), headers=H(env["read"])).status_code == 403
     assert c.get("/v1/streams/prior-auth", headers=H(env["other"])).status_code == 404
     assert c.post("/v1/streams/prior-auth/events", json=ai_deny(), headers=H(env["other"])).status_code == 404
-    assert c.get("/v1/streams/prior-auth", headers=H("pl_000000000000_" + "x" * 30)).status_code == 401
+    assert c.get("/v1/streams/prior-auth", headers=H("vl_000000000000_" + "x" * 30)).status_code == 401
 
 
 def test_checkpoints_proofs_and_independent_verification(env):
@@ -216,18 +216,18 @@ def test_rate_limit(tmp_path):
 
 
 def test_console_is_served_and_demo_command_sets_up(tmp_path):
-    from proofledger.cli import main
+    from verdictlog.cli import main
     assert main(["demo", "--no-serve", "--dir", str(tmp_path / "demo")]) == 0
     settings = Settings(database_url=f"sqlite:///{tmp_path / 'demo' / 'demo.db'}", keys_dir=str(tmp_path / "demo" / "keys"),
                         checkpoint_interval_seconds=0)
     c = TestClient(create_app(settings))
     assert c.get("/", follow_redirects=False).headers["location"] == "/console/"
     page = c.get("/console/")
-    assert page.status_code == 200 and "ProofLedger console" in page.text
+    assert page.status_code == 200 and "Verdictlog console" in page.text
     assert c.get("/console/app.js").status_code == 200
     S = sessionmaker(make_engine(settings.database_url))
     with S() as s:
-        from proofledger.models import Org
+        from verdictlog.models import Org
         org = s.query(Org).filter_by(slug="demo").one()
         key = service.create_api_key(s, org, ["records:read"]); s.commit()
     rep = c.get("/v1/streams/prior-auth/report", headers={"Authorization": f"Bearer {key}"}).json()["body"]["report"]

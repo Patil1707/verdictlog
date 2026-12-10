@@ -1,4 +1,4 @@
-/* ProofLedger console. Plain JS, no build step.
+/* Verdictlog console. Plain JS, no build step.
  * The API key stays in this tab's sessionStorage and is sent only to this server.
  * Verification (hashes, chain, Ed25519 signatures, RFC 6962 Merkle proofs) runs here,
  * in the browser, so the server does not have to be trusted. */
@@ -7,7 +7,7 @@
 const $app = document.getElementById("app");
 const $crumbs = document.getElementById("crumbs");
 const $signout = document.getElementById("signout");
-const state = { key: sessionStorage.getItem("pl_key") || "", records: {}, reports: {} };
+const state = { key: sessionStorage.getItem("vl_key") || "", records: {}, reports: {} };
 
 // ---------- helpers ----------
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,7 +37,7 @@ async function allRecords(stream, onProgress) {
 }
 
 function signOut() {
-  sessionStorage.removeItem("pl_key");
+  sessionStorage.removeItem("vl_key");
   state.key = ""; state.records = {}; state.reports = {};
   location.hash = "#/";
   route();
@@ -113,16 +113,16 @@ function viewConnect(err) {
     <p class="sub">Paste an API key with <span class="mono">records:read</span> scope. It is kept only in this browser tab.</p>
     <form class="card" id="cf">
       <label for="key" class="hint">API key</label>
-      <input id="key" type="password" autocomplete="off" placeholder="pl_…" required>
+      <input id="key" type="password" autocomplete="off" placeholder="vl_…" required>
       ${err ? `<p class="error">${esc(err)}</p>` : ""}
       <div class="row" style="margin-top:14px"><button type="submit">Connect</button></div>
-      <p class="hint" style="margin-top:16px">Trying it out? Run <span class="mono">proofledger demo</span>; it prints a key.</p>
+      <p class="hint" style="margin-top:16px">Trying it out? Run <span class="mono">verdictlog demo</span>; it prints a key.</p>
     </form>
   </div>`;
   document.getElementById("cf").addEventListener("submit", async (e) => {
     e.preventDefault();
     state.key = document.getElementById("key").value.trim();
-    try { await api("/v1/streams"); sessionStorage.setItem("pl_key", state.key); route(); }
+    try { await api("/v1/streams"); sessionStorage.setItem("vl_key", state.key); route(); }
     catch (er) { state.key = ""; viewConnect(er.message); }
   });
 }
@@ -138,7 +138,7 @@ async function viewStreams() {
     ${streams.map((s) => `<tr class="click" data-href="#/s/${encodeURIComponent(s.name)}">
       <td><strong>${esc(s.name)}</strong></td><td><span class="pill info">${esc(s.profile)}</span></td>
       <td>${s.size}</td><td class="mono">${short(s.head_hash)}</td><td>${fmtTime(s.created_at)}</td></tr>`).join("")}
-    </table>` : `<div class="empty">No streams yet. Create one with <span class="mono">proofledger create-stream</span>.</div>`}
+    </table>` : `<div class="empty">No streams yet. Create one with <span class="mono">verdictlog create-stream</span>.</div>`}
   </div>`;
   bindRows();
 }
@@ -288,7 +288,7 @@ async function viewRecord(name, seq) {
       const h = await sha256(bytes);
       line(hex(h) === r.entry_hash, "Content matches its hash (recomputed here)");
       const sig = await edVerify(keys[r.key_id], h, r.signature);
-      line(sig, sig === null ? "Signature: this browser can't check Ed25519; use <span class='mono'>proofledger verify</span>" : "Signed by ledger key " + esc(r.key_id));
+      line(sig, sig === null ? "Signature: this browser can't check Ed25519; use <span class='mono'>verdictlog verify</span>" : "Signed by ledger key " + esc(r.key_id));
       const leaf = await leafHash(bytes);
       const p = await api(`/v1/streams/${n}/proofs/inclusion?seq=${seq}`);
       const cpOk = await edVerify(keys[p.checkpoint.key_id], await sha256(enc.encode(canonical(p.checkpoint.body))), p.checkpoint.signature);
@@ -312,7 +312,7 @@ async function viewVerify(name) {
     <div class="progress"><div id="bar"></div></div>
     <ul class="checks" id="res"></ul>
     <p class="hint" style="margin-top:14px">For audits, also run the command-line verifier with keys you pin yourself:<br>
-    <span class="mono">proofledger verify --base ${esc(location.origin)} --stream ${esc(name)} --api-key … --witness-keys witness.json --min-cosignatures 1</span></p>
+    <span class="mono">verdictlog verify --base ${esc(location.origin)} --stream ${esc(name)} --api-key … --witness-keys witness.json --min-cosignatures 1</span></p>
   </div>`;
   document.getElementById("run").addEventListener("click", async (ev) => {
     ev.target.disabled = true;

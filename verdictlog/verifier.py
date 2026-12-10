@@ -1,4 +1,4 @@
-"""Independent ProofLedger verifier. Shares no code with the server.
+"""Independent Verdictlog verifier. Shares no code with the server.
 
 Checks, using only public keys you pin:
   * every entry's hash, chain link and signature
@@ -8,7 +8,7 @@ Checks, using only public keys you pin:
   * consistency proofs (a later checkpoint extends an earlier one, append-only)
 
 CLI:
-    proofledger verify --base http://host:8030 --stream prior-auth --api-key pl_... [--keys keys.json]
+    verdictlog verify --base http://host:8030 --stream prior-auth --api-key vl_... [--keys keys.json]
 """
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def check_consistency(proof: dict, keys: dict[str, str]) -> bool:
 
 def main(argv=None) -> int:
     import httpx
-    p = argparse.ArgumentParser(description="Verify a ProofLedger stream independently.")
+    p = argparse.ArgumentParser(description="Verify a Verdictlog stream independently.")
     p.add_argument("--base", required=True); p.add_argument("--stream", required=True)
     p.add_argument("--api-key", required=True)
     p.add_argument("--keys", help="JSON file of pinned public keys ({key_id: hex}); default: fetch /v1/keys")

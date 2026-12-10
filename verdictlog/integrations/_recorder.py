@@ -1,4 +1,4 @@
-"""Shared logic for the integrations: turn a tool call into ProofLedger events.
+"""Shared logic for the integrations: turn a tool call into Verdictlog events.
 
 Each tool call becomes two events on the same subject (one agent session):
 
@@ -18,9 +18,9 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from ..client import Fingerprinter, ProofLedger
+from ..client import Fingerprinter, Verdictlog
 
-log = logging.getLogger("proofledger.integrations")
+log = logging.getLogger("verdictlog.integrations")
 
 _REF_BAD = re.compile(r"[^A-Za-z0-9._:/@-]")
 _SHORT_MAX = 80
@@ -58,7 +58,7 @@ class Recorder:
     caller can refuse to run the tool. If False, the failure is logged as a
     warning and the agent carries on.
     """
-    client: ProofLedger
+    client: Verdictlog
     stream: str
     agent_id: str = "agent"
     model: str | None = None
@@ -87,8 +87,8 @@ class Recorder:
             return self.client.log(self.stream, event, idempotency_key=uuid.uuid4().hex)
         except Exception as e:  # network down, ledger refused the event, ...
             if self.fail_closed:
-                raise RecordingError(f"ProofLedger could not record {event['type']}: {e}") from e
-            log.warning("ProofLedger could not record %s: %s", event["type"], e)
+                raise RecordingError(f"Verdictlog could not record {event['type']}: {e}") from e
+            log.warning("Verdictlog could not record %s: %s", event["type"], e)
             return None
 
     def requested(self, subject: str, tool: str, arguments=None, *, model=None, model_version=None,

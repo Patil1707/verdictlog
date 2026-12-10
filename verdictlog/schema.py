@@ -47,7 +47,7 @@ class PolicyRef(BaseModel):
 
 class Event(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    spec: Literal["proofledger.event/v1"] = "proofledger.event/v1"
+    spec: Literal["verdictlog.event/v1"] = "verdictlog.event/v1"
     type: Literal[EVENT_TYPES]  # type: ignore[valid-type]
     subject: Ref
     actor: Actor

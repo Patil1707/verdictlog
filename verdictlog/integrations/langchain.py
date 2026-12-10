@@ -1,10 +1,10 @@
-"""Record LangChain / LangGraph agent activity in ProofLedger.
+"""Record LangChain / LangGraph agent activity in Verdictlog.
 
-    from proofledger.client import ProofLedger, Fingerprinter
-    from proofledger.integrations.langchain import ProofLedgerCallbackHandler
+    from verdictlog.client import Verdictlog, Fingerprinter
+    from verdictlog.integrations.langchain import VerdictlogCallbackHandler
 
-    handler = ProofLedgerCallbackHandler(
-        ProofLedger(api_key=..., base_url=...), stream="support-agent",
+    handler = VerdictlogCallbackHandler(
+        Verdictlog(api_key=..., base_url=...), stream="support-agent",
         agent_id="support-agent", fingerprinter=Fingerprinter(secret),
     )
     agent.invoke({"messages": [...]}, config={"callbacks": [handler]})
@@ -16,7 +16,7 @@ or the `subject` you pass), so one session reads as one timeline.
 
 With fail_closed=True a tool does not run if its request can't be recorded.
 
-Requires: pip install "proofledger[langchain]"
+Requires: pip install "verdictlog[langchain]"
 """
 from __future__ import annotations
 
@@ -28,12 +28,12 @@ from uuid import UUID
 try:
     from langchain_core.callbacks import BaseCallbackHandler
 except ImportError as e:  # pragma: no cover
-    raise ImportError('install the LangChain extra: pip install "proofledger[langchain]"') from e
+    raise ImportError('install the LangChain extra: pip install "verdictlog[langchain]"') from e
 
-from ..client import Fingerprinter, ProofLedger
+from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError
 
-__all__ = ["ProofLedgerCallbackHandler", "RecordingError"]
+__all__ = ["VerdictlogCallbackHandler", "RecordingError"]
 
 
 def _model_name(serialized: dict | None, metadata: dict | None, kwargs: dict) -> str | None:
@@ -58,8 +58,8 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-class ProofLedgerCallbackHandler(BaseCallbackHandler):
-    def __init__(self, client: ProofLedger, stream: str, *, agent_id: str = "langchain-agent",
+class VerdictlogCallbackHandler(BaseCallbackHandler):
+    def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "langchain-agent",
                  subject: str | None = None, fingerprinter: Fingerprinter | None = None,
                  record_model_calls: bool = True, fail_closed: bool = False,
                  model: str | None = None, model_version: str | None = None):

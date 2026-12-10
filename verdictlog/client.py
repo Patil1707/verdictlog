@@ -1,9 +1,9 @@
-"""ProofLedger Python client.
+"""Verdictlog Python client.
 
-    from proofledger.client import ProofLedger, Fingerprinter
+    from verdictlog.client import Verdictlog, Fingerprinter
 
-    fp = Fingerprinter(secret=os.environ["PL_FINGERPRINT_SECRET"])   # never leaves your systems
-    pl = ProofLedger(api_key=os.environ["PL_API_KEY"], base_url="https://ledger.example.com")
+    fp = Fingerprinter(secret=os.environ["VL_FINGERPRINT_SECRET"])   # never leaves your systems
+    pl = Verdictlog(api_key=os.environ["VL_API_KEY"], base_url="https://ledger.example.com")
     pl.log("prior-auth", {
         "type": "decision.proposed", "subject": "case-8812",
         "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
@@ -41,13 +41,13 @@ class Fingerprinter:
         return hmac.new(self._secret, data, hashlib.sha256).hexdigest()
 
 
-class ProofLedgerError(Exception):
+class VerdictlogError(Exception):
     def __init__(self, status: int, detail):
         super().__init__(f"{status}: {detail}")
         self.status, self.detail = status, detail
 
 
-class ProofLedger:
+class Verdictlog:
     def __init__(self, api_key: str, base_url: str, timeout: float = 10.0, retries: int = 3,
                  transport: httpx.BaseTransport | None = None):
         self._http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport,
@@ -68,9 +68,9 @@ class ProofLedger:
                             detail = r.json().get("detail")
                         except ValueError:
                             detail = r.text
-                        raise ProofLedgerError(r.status_code, detail)
+                        raise VerdictlogError(r.status_code, detail)
                     return r.json()
-                last = ProofLedgerError(r.status_code, r.text)
+                last = VerdictlogError(r.status_code, r.text)
             time.sleep(min(2 ** attempt * 0.25, 4))
         raise last  # type: ignore[misc]
 

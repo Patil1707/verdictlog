@@ -4,7 +4,7 @@ __pycache__/
 .pytest_cache/
 data/
 .env
-proofledger-demo/
+verdictlog-demo/
 witness-data/
 *.egg-info/
 build/
@@ -22,8 +22,6 @@ research_notes/
 /proofdemo/
 /sdk/
 /scripts/
-Dockerfile
-.dockerignore
 .env.example
 requirements.txt
 requirements-dev.txt
@@ -33,3 +31,7 @@ tests/test_api.py
 tests/test_ledger.py
 tests/test_scoring.py
 tests/test_proofdemo.py
+
+# Old demo folder and any key files, never commit
+proofledger-demo/
+*.pem

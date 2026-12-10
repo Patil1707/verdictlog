@@ -1,0 +1,47 @@
+# Local trial: ledger on Postgres plus an outside witness.
+#   docker compose up -d
+#   docker compose exec ledger verdictlog create-org acme "Acme"
+#   docker compose exec ledger verdictlog create-key acme --scopes events:write records:read checkpoints:write streams:admin
+#   open http://localhost:8030
+# The witness trusts the ledger's key on first start (fine for a trial; in
+# production run the witness elsewhere and pass the key with --trust).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: verdictlog
+      POSTGRES_PASSWORD: ${VL_DB_PASSWORD:-change-me}
+      POSTGRES_DB: verdictlog
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "verdictlog"]
+      interval: 5s
+      retries: 20
+
+  ledger:
+    build: .
+    image: verdictlog:local
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      VL_DATABASE_URL: postgresql+psycopg://verdictlog:${VL_DB_PASSWORD:-change-me}@db:5432/verdictlog
+      VL_WITNESS_URLS: http://witness:8040
+      VL_CHECKPOINT_INTERVAL_SECONDS: "30"
+      VL_LOG_ORIGIN: ${VL_LOG_ORIGIN:-localhost}
+    ports: ["127.0.0.1:8030:8030"]
+    volumes: [ledger-keys:/data]
+
+  witness:
+    image: verdictlog:local
+    depends_on: [ledger]
+    command: ["witness", "--host", "0.0.0.0", "--port", "8040", "--trust-url", "http://ledger:8030",
+              "--database-url", "sqlite:////data/witness.db", "--keys-dir", "/data/keys"]
+    healthcheck:
+      disable: true
+    ports: ["127.0.0.1:8040:8040"]
+    volumes: [witness-data:/data]
+
+volumes:
+  db-data:
+  ledger-keys:
+  witness-data:

@@ -1,6 +1,6 @@
 """Test databases: SQLite files by default, or a fresh Postgres database per test.
 
-Set PL_TEST_POSTGRES_URL (e.g. postgresql+psycopg://pl:pltest@127.0.0.1:55432/postgres)
+Set VL_TEST_POSTGRES_URL (e.g. postgresql+psycopg://pl:pltest@127.0.0.1:55432/postgres)
 to run the suite against Postgres.
 """
 import os
@@ -9,7 +9,7 @@ import uuid
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-PG = os.environ.get("PL_TEST_POSTGRES_URL")
+PG = os.environ.get("VL_TEST_POSTGRES_URL")
 
 
 def db_url(tmp_path, name: str = "pl") -> str:

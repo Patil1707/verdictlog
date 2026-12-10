@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "proofledger"
+name = "verdictlog"
 version = "0.1.0"
 description = "Tamper-evident, independently verifiable records of AI decisions, with outside witnesses."
 readme = "README.md"
@@ -27,13 +27,13 @@ mcp = ["mcp>=2"]
 dev = ["pytest>=8", "langchain-core>=0.3", "mcp>=2", "anyio>=4"]
 
 [project.scripts]
-proofledger = "proofledger.cli:main"
+verdictlog = "verdictlog.cli:main"
 
 [tool.setuptools]
-packages = ["proofledger", "proofledger.console", "proofledger.integrations"]
+packages = ["verdictlog", "verdictlog.console", "verdictlog.integrations"]
 
 [tool.setuptools.package-data]
-proofledger = ["console/*"]
+verdictlog = ["console/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

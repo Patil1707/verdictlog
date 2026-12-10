@@ -1,19 +1,19 @@
-"""The `proofledger` command.
+"""The `verdictlog` command.
 
-    proofledger demo                      # sample data + web console in one step
-    proofledger serve [--port 8030]       # run the ledger (settings from PL_* env vars)
-    proofledger witness --trust <hex>     # run an outside witness
-    proofledger verify --base URL --stream NAME --api-key KEY [...]
-    proofledger mcp-proxy --stream S -- <upstream MCP server command>   # record every tool call
-    proofledger mcp-server --stream S                                   # tools to log decisions
+    verdictlog demo                      # sample data + web console in one step
+    verdictlog serve [--port 8030]       # run the ledger (settings from VL_* env vars)
+    verdictlog witness --trust <hex>     # run an outside witness
+    verdictlog verify --base URL --stream NAME --api-key KEY [...]
+    verdictlog mcp-proxy --stream S -- <upstream MCP server command>   # record every tool call
+    verdictlog mcp-server --stream S                                   # tools to log decisions
 
 Admin (org and key creation is deliberately not exposed over HTTP):
-    proofledger create-org acme "Acme Health"
-    proofledger create-key acme --scopes events:write records:read --label prod
-    proofledger create-stream acme prior-auth --profile us.prior_auth.v1
-    proofledger revoke-key <prefix>
-    proofledger checkpoint
-    proofledger rotate-signing-key
+    verdictlog create-org acme "Acme Health"
+    verdictlog create-key acme --scopes events:write records:read --label prod
+    verdictlog create-stream acme prior-auth --profile us.prior_auth.v1
+    verdictlog revoke-key <prefix>
+    verdictlog checkpoint
+    verdictlog rotate-signing-key
 """
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def cmd_demo(args) -> int:
     s.commit()
     s.close()
     url = f"http://localhost:{args.port}"
-    print("\nProofLedger demo is ready (synthetic data only).\n", flush=True)
+    print("\nVerdictlog demo is ready (synthetic data only).\n", flush=True)
     print(f"  Console:  {url}")
     print(f"  API key:  {token}")
     print(f"  API docs: {url}/docs\n")
@@ -117,11 +117,36 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def _fetch_log_keys(url: str, attempts: int = 30) -> list[str]:
+    """Trust on first use: read the ledger's public keys from its /v1/keys endpoint.
+
+    Convenient for local trials (docker compose). For a real deployment pass the
+    key with --trust after checking it out of band, so the witness never trusts
+    whatever a network answer says.
+    """
+    import time
+
+    import httpx
+    for i in range(attempts):
+        try:
+            keys = [k["public_key"] for k in httpx.get(url.rstrip("/") + "/v1/keys", timeout=5).json()["keys"]]
+            print(f"witness: trusting {len(keys)} key(s) from {url} (trust on first use)", file=sys.stderr, flush=True)
+            return keys
+        except (httpx.HTTPError, ValueError, KeyError):
+            time.sleep(2)
+    raise SystemExit(f"could not read keys from {url}")
+
+
 def cmd_witness(args) -> int:
     import uvicorn
 
     from .witness import create_witness_app
-    app = create_witness_app(args.database_url, args.keys_dir, args.trust)
+    trusted = list(args.trust or [])
+    if args.trust_url:
+        trusted += _fetch_log_keys(args.trust_url)
+    if not trusted:
+        raise SystemExit("give --trust <public key hex> or --trust-url <ledger URL>")
+    app = create_witness_app(args.database_url, args.keys_dir, trusted)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -170,19 +195,20 @@ def main(argv=None) -> int:
         from .verifier import main as verify_main
         return verify_main(argv[1:])
 
-    p = argparse.ArgumentParser(prog="proofledger", description="Tamper-evident records of AI decisions.")
+    p = argparse.ArgumentParser(prog="verdictlog", description="Tamper-evident records of AI decisions.")
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("demo", help="set up sample data and open the web console")
-    a.add_argument("--port", type=int, default=8030); a.add_argument("--dir", default="./proofledger-demo")
+    a.add_argument("--port", type=int, default=8030); a.add_argument("--dir", default="./verdictlog-demo")
     a.add_argument("--no-serve", action="store_true")
     a = sub.add_parser("serve", help="run the ledger server")
     a.add_argument("--host", default="127.0.0.1"); a.add_argument("--port", type=int, default=8030)
     a = sub.add_parser("witness", help="run an outside witness")
-    a.add_argument("--trust", nargs="+", required=True, help="log public key(s), hex")
+    a.add_argument("--trust", nargs="+", help="log public key(s), hex")
+    a.add_argument("--trust-url", help="read the log's keys from this ledger URL on start (local trials only)")
     a.add_argument("--host", default="127.0.0.1"); a.add_argument("--port", type=int, default=8040)
     a.add_argument("--database-url", default="sqlite:///./witness-data/witness.db")
     a.add_argument("--keys-dir", default="./witness-data/keys")
-    sub.add_parser("verify", help="verify a stream independently (see proofledger verify -h)")
+    sub.add_parser("verify", help="verify a stream independently (see verdictlog verify -h)")
     for name, help_ in (("mcp-proxy", "record every tool call an agent makes through an MCP server"),
                         ("mcp-server", "MCP tools that let an agent log its decisions and check the record")):
         a = sub.add_parser(name, help=help_)
@@ -192,6 +218,7 @@ def main(argv=None) -> int:
         a.add_argument("--model-version")
         if name == "mcp-proxy":
             a.add_argument("--subject", help="case or session reference (default: a new id per run)")
+            a.add_argument("--server-name", help="name of the upstream server in the records (default: its command)")
             a.add_argument("--fail-closed", action="store_true",
                            help="refuse a tool call if it cannot be recorded")
             a.add_argument("command", nargs=argparse.REMAINDER, help="-- then the upstream server command")
@@ -214,7 +241,7 @@ def main(argv=None) -> int:
         from .integrations.mcp import run_proxy
         cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
         return run_proxy(cmd, args.stream, args.agent_id, args.model, args.model_version, args.fail_closed,
-                         args.subject)
+                         args.subject, args.server_name)
     if args.cmd == "mcp-server":
         from .integrations.mcp import run_server
         return run_server(args.stream, args.agent_id, args.model, args.model_version)
