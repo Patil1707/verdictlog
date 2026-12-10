@@ -190,16 +190,16 @@ Interactive docs are at `/docs` on a running server. Main endpoints:
 | GET | `/v1/streams/{name}/report` | `records:read` |
 | GET | `/v1/keys` | public |
 
-## Status
+## Roadmap
 
 Version 0.1, early. The cryptography and proofs are tested against an independent verifier, in Python and in the browser.
 
-Not yet done:
+Coming next:
 
-- Alembic database migrations
-- RFC 3161 timestamping as a second witness type
-- KMS/HSM key storage
-- stored Merkle nodes for very large streams
+- Database migrations, for safe upgrades between versions (Alembic)
+- Certified timestamps as a second kind of outside witness (RFC 3161)
+- Signing keys held in secure cloud hardware (KMS/HSM)
+- Faster proofs for very large logs (stored Merkle nodes)
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 
