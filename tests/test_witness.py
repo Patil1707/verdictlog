@@ -1,3 +1,4 @@
+from _db import db_url  # noqa: E402
 import sys
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def ev(i):
 
 
 def make_ledger(tmp_path, name, keys_dir, witness):
-    settings = Settings(database_url=f"sqlite:///{(tmp_path / f'{name}.db').as_posix()}", keys_dir=str(keys_dir),
+    settings = Settings(database_url=db_url(tmp_path, name.replace('-', '_')), keys_dir=str(keys_dir),
                         checkpoint_interval_seconds=0, log_origin="ledger.test", rate_limit_per_minute=100_000)
     app = create_app(settings, witness_clients={WURL: witness})
     S = sessionmaker(make_engine(settings.database_url), expire_on_commit=False)
@@ -56,7 +57,7 @@ def make_ledger(tmp_path, name, keys_dir, witness):
 def world(tmp_path):
     log_keys = tmp_path / "log_keys"
     log_pub = KeyRing(log_keys).active.public_hex
-    wapp = create_witness_app(f"sqlite:///{(tmp_path / 'w.db').as_posix()}", str(tmp_path / "wkeys"), [log_pub])
+    wapp = create_witness_app(db_url(tmp_path, 'w'), str(tmp_path / "wkeys"), [log_pub])
     wc = TestClient(wapp)
     sw = Switchable(wc)
     app, c, h, S = make_ledger(tmp_path, "ledger", log_keys, sw)

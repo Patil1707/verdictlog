@@ -20,7 +20,8 @@ Token = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_.-]
 Decimal01 = Annotated[str, Field(pattern=r"^(0(\.\d{1,6})?|1(\.0{1,6})?)$")]
 Timestamp = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")]
 
-EVENT_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified", "action.executed")
+EVENT_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified",
+               "action.requested", "action.executed")
 
 
 class Actor(BaseModel):

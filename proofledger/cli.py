@@ -4,6 +4,8 @@
     proofledger serve [--port 8030]       # run the ledger (settings from PL_* env vars)
     proofledger witness --trust <hex>     # run an outside witness
     proofledger verify --base URL --stream NAME --api-key KEY [...]
+    proofledger mcp-proxy --stream S -- <upstream MCP server command>   # record every tool call
+    proofledger mcp-server --stream S                                   # tools to log decisions
 
 Admin (org and key creation is deliberately not exposed over HTTP):
     proofledger create-org acme "Acme Health"
@@ -181,6 +183,18 @@ def main(argv=None) -> int:
     a.add_argument("--database-url", default="sqlite:///./witness-data/witness.db")
     a.add_argument("--keys-dir", default="./witness-data/keys")
     sub.add_parser("verify", help="verify a stream independently (see proofledger verify -h)")
+    for name, help_ in (("mcp-proxy", "record every tool call an agent makes through an MCP server"),
+                        ("mcp-server", "MCP tools that let an agent log its decisions and check the record")):
+        a = sub.add_parser(name, help=help_)
+        a.add_argument("--stream", required=True)
+        a.add_argument("--agent-id", default="mcp-agent")
+        a.add_argument("--model", help="model name of the agent, if known")
+        a.add_argument("--model-version")
+        if name == "mcp-proxy":
+            a.add_argument("--subject", help="case or session reference (default: a new id per run)")
+            a.add_argument("--fail-closed", action="store_true",
+                           help="refuse a tool call if it cannot be recorded")
+            a.add_argument("command", nargs=argparse.REMAINDER, help="-- then the upstream server command")
     a = sub.add_parser("create-org"); a.add_argument("slug"); a.add_argument("name")
     a = sub.add_parser("create-key"); a.add_argument("org"); a.add_argument("--scopes", nargs="+", required=True)
     a.add_argument("--label", default="")
@@ -196,6 +210,14 @@ def main(argv=None) -> int:
         return cmd_serve(args)
     if args.cmd == "witness":
         return cmd_witness(args)
+    if args.cmd == "mcp-proxy":
+        from .integrations.mcp import run_proxy
+        cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
+        return run_proxy(cmd, args.stream, args.agent_id, args.model, args.model_version, args.fail_closed,
+                         args.subject)
+    if args.cmd == "mcp-server":
+        from .integrations.mcp import run_server
+        return run_server(args.stream, args.agent_id, args.model, args.model_version)
     return cmd_admin(args)
 
 

@@ -1,3 +1,4 @@
+from _db import db_url  # noqa: E402
 import hashlib
 import json
 import sys
@@ -44,7 +45,7 @@ def test_merkle_roots_and_proofs_agree_with_independent_verifier():
 # ---------- API fixtures ----------
 @pytest.fixture
 def env(tmp_path):
-    settings = Settings(database_url=f"sqlite:///{(tmp_path / 'pl.db').as_posix()}",
+    settings = Settings(database_url=db_url(tmp_path),
                         keys_dir=str(tmp_path / "keys"), checkpoint_interval_seconds=0, rate_limit_per_minute=10_000)
     app = create_app(settings)
     engine = make_engine(settings.database_url)
@@ -202,7 +203,7 @@ def test_key_rotation_keeps_old_records_verifiable(env):
 
 
 def test_rate_limit(tmp_path):
-    settings = Settings(database_url=f"sqlite:///{(tmp_path / 'r.db').as_posix()}", keys_dir=str(tmp_path / "k"),
+    settings = Settings(database_url=db_url(tmp_path, 'r'), keys_dir=str(tmp_path / "k"),
                         checkpoint_interval_seconds=0, rate_limit_per_minute=3)
     app = create_app(settings)
     S = sessionmaker(make_engine(settings.database_url))

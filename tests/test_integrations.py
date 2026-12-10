@@ -1,0 +1,216 @@
+"""LangChain and MCP plug-ins, end to end against a real (in-process) ledger."""
+from _db import db_url  # noqa: E402
+import anyio
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+
+from proofledger import service
+from proofledger import verifier as V
+from proofledger.api import create_app
+from proofledger.client import Fingerprinter, ProofLedger
+from proofledger.config import Settings
+from proofledger.db import make_engine
+from proofledger.models import Base
+
+SECRET = "s" * 32
+STREAM = "agent-actions"
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    settings = Settings(database_url=db_url(tmp_path),
+                        keys_dir=str(tmp_path / "keys"), checkpoint_interval_seconds=0, rate_limit_per_minute=100_000)
+    app = create_app(settings)
+    engine = make_engine(settings.database_url)
+    Base.metadata.create_all(engine)
+    with sessionmaker(engine, expire_on_commit=False)() as s:
+        org = service.create_org(s, "acme", "Acme")
+        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        s.commit()
+    tc = TestClient(app, headers={"Authorization": f"Bearer {key}"})
+    assert tc.post("/v1/streams", json={"name": STREAM, "profile": "generic.v1"}).status_code == 201
+
+    def client(api_key=key):
+        pl = ProofLedger(api_key=api_key, base_url="http://testserver", retries=0)
+        pl._http = TestClient(app, headers={"Authorization": f"Bearer {api_key}"})
+        return pl
+
+    def events():
+        return [r["entry"]["event"] for r in client().records(STREAM)]
+
+    return {"client": client, "events": events, "tc": tc}
+
+
+def assert_verifies(ledger):
+    pl = ledger["client"]()
+    ok, n, problem = V.check_records(pl.records(STREAM), pl.public_keys())
+    assert ok, problem
+
+
+# ---------------------------------------------------------------- LangChain
+lc = pytest.importorskip("langchain_core")
+from langchain_core.language_models.fake_chat_models import FakeListChatModel  # noqa: E402
+from langchain_core.tools import tool  # noqa: E402
+
+from proofledger.integrations.langchain import ProofLedgerCallbackHandler, RecordingError  # noqa: E402
+
+
+def make_tools():
+    calls = []
+
+    @tool
+    def refund(order_id: str, amount: int) -> str:
+        """Refund an order."""
+        calls.append(order_id)
+        return f"refunded {amount} on {order_id}"
+
+    @tool
+    def broken(x: str) -> str:
+        """Always fails."""
+        raise ValueError("upstream down")
+
+    return refund, broken, calls
+
+
+def test_langchain_records_tool_calls_with_fingerprints(ledger):
+    refund, _, calls = make_tools()
+    fp = Fingerprinter(SECRET)
+    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM, agent_id="support-bot", fingerprinter=fp,
+                                   model="gpt-x", model_version="2026-06")
+    assert refund.invoke({"order_id": "A1", "amount": 5}, config={"callbacks": [h]}) == "refunded 5 on A1"
+    assert calls == ["A1"]
+    req, done = ledger["events"]()
+    assert req["type"] == "action.requested" and done["type"] == "action.executed"
+    assert req["subject"] == done["subject"] and req["subject"].startswith("run:")
+    assert req["actor"] == {"type": "ai", "id": "support-bot", "model": "gpt-x", "model_version": "2026-06"}
+    assert req["attrs"]["tool"] == "refund" and done["outcome"] == "ok"
+    assert done["evidence"]["result"] == fp.digest("refunded 5 on A1")   # provable later, never sent in clear
+    assert "A1" not in str(ledger["events"]())                          # no raw arguments in the ledger
+    assert_verifies(ledger)
+
+
+def test_langchain_records_tool_errors(ledger):
+    _, broken, _ = make_tools()
+    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM)
+    with pytest.raises(ValueError):
+        broken.invoke({"x": "y"}, config={"callbacks": [h]})
+    done = ledger["events"]()[-1]
+    assert done["outcome"] == "error" and done["attrs"]["error_type"] == "ValueError"
+    assert "evidence" not in done or not done["evidence"]
+
+
+def test_langchain_fail_closed_blocks_the_tool(ledger):
+    refund, _, calls = make_tools()
+    h = ProofLedgerCallbackHandler(ledger["client"]("pl_000000000000_wrongkey"), STREAM, fail_closed=True)
+    with pytest.raises(RecordingError):
+        refund.invoke({"order_id": "A2", "amount": 1}, config={"callbacks": [h]})
+    assert calls == []                      # the refund never ran
+
+
+def test_langchain_fail_open_keeps_working(ledger, caplog):
+    refund, _, calls = make_tools()
+    h = ProofLedgerCallbackHandler(ledger["client"]("pl_000000000000_wrongkey"), STREAM)
+    assert refund.invoke({"order_id": "A3", "amount": 1}, config={"callbacks": [h]})
+    assert calls == ["A3"] and "could not record" in caplog.text
+
+
+def test_langchain_records_model_calls(ledger):
+    model = FakeListChatModel(responses=["approve"])
+    fp = Fingerprinter(SECRET)
+    h = ProofLedgerCallbackHandler(ledger["client"](), STREAM, fingerprinter=fp, model="fake-model")
+    assert model.invoke("Should we approve?", config={"callbacks": [h]}).content == "approve"
+    ev = ledger["events"]()[-1]
+    assert ev["type"] == "action.executed" and ev["attrs"]["kind"] == "llm_call"
+    assert ev["actor"]["type"] == "ai" and ev["actor"]["model"] == "fake-model"
+    assert set(ev["evidence"]) == {"prompt", "response"}
+
+
+# ---------------------------------------------------------------- MCP
+pytest.importorskip("mcp")
+from mcp import Client  # noqa: E402
+from mcp.server.mcpserver import MCPServer  # noqa: E402
+
+from proofledger.integrations._recorder import Recorder  # noqa: E402
+from proofledger.integrations.mcp import RecordingProxy, build_proofledger_server  # noqa: E402
+
+
+def make_upstream():
+    calls = []
+    up = MCPServer("files")
+
+    @up.tool()
+    def delete_file(path: str) -> str:
+        """Delete a file."""
+        calls.append(path)
+        return f"deleted {path}"
+
+    @up.tool()
+    def explode() -> str:
+        """Always fails."""
+        raise RuntimeError("disk on fire")
+
+    return up, calls
+
+
+def run_through_proxy(recorder, *steps):
+    up, calls = make_upstream()
+
+    async def main():
+        out = []
+        async with RecordingProxy(up, recorder, subject="session-1", name="files") as proxy:
+            async with Client(proxy.server) as c:
+                names = [t.name for t in (await c.list_tools()).tools]
+                for name, args in steps:
+                    out.append(await c.call_tool(name, args))
+        return names, out
+
+    names, out = anyio.run(main)
+    return names, out, calls
+
+
+def test_mcp_proxy_forwards_and_records_every_call(ledger):
+    fp = Fingerprinter(SECRET)
+    rec = Recorder(ledger["client"](), STREAM, agent_id="claude-agent", model="claude", model_version="x",
+                   fingerprinter=fp)
+    names, out, calls = run_through_proxy(rec, ("delete_file", {"path": "/tmp/a"}), ("explode", {}))
+    assert sorted(names) == ["delete_file", "explode"]          # the agent sees the upstream's tools
+    assert calls == ["/tmp/a"] and not out[0].is_error and out[1].is_error
+    evs = ledger["events"]()
+    assert [(e["type"], e["attrs"]["tool"], e.get("outcome")) for e in evs] == [
+        ("action.requested", "delete_file", None), ("action.executed", "delete_file", "ok"),
+        ("action.requested", "explode", None), ("action.executed", "explode", "error")]
+    assert {e["subject"] for e in evs} == {"session-1"}
+    assert evs[0]["evidence"]["arguments"] == fp.digest({"path": "/tmp/a"})
+    assert "/tmp/a" not in str(evs)
+    assert_verifies(ledger)
+
+
+def test_mcp_proxy_fail_closed_refuses_unrecorded_calls(ledger):
+    rec = Recorder(ledger["client"]("pl_000000000000_wrongkey"), STREAM, fail_closed=True)
+    _, out, calls = run_through_proxy(rec, ("delete_file", {"path": "/etc/important"}))
+    assert calls == []                                          # the delete never reached the server
+    assert out[0].is_error and "Refused" in out[0].content[0].text
+
+
+def test_mcp_server_tools_log_and_verify(ledger):
+    srv = build_proofledger_server(ledger["client"](), STREAM, agent_id="pa-agent", model="pa-model",
+                                   model_version="2.4")
+
+    async def main():
+        async with Client(srv) as c:
+            tools = {t.name for t in (await c.list_tools()).tools}
+            r1 = await c.call_tool("record_decision", {"subject": "case-9", "outcome": "deny",
+                                                       "reasons": ["therapy<6w"], "confidence": "0.81"})
+            ledger["tc"].post(f"/v1/streams/{STREAM}/checkpoints")
+            r2 = await c.call_tool("verify_log", {})
+            r3 = await c.call_tool("record_decision", {"subject": "case-9", "outcome": "deny", "stage": "maybe"})
+            return tools, r1, r2, r3
+
+    tools, r1, r2, r3 = anyio.run(main)
+    assert tools == {"record_decision", "compliance_report", "verify_log"}
+    assert not r1.is_error and r1.structured_content["seq"] == 1
+    assert r2.structured_content["ok"] is True and r2.structured_content["checkpoint_tree_size"] == 1
+    assert r3.is_error
+    ev = ledger["events"]()[0]
+    assert ev["type"] == "decision.proposed" and ev["actor"]["model_version"] == "2.4"
