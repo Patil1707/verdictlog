@@ -90,3 +90,12 @@ class Cosignature(Base):
     body_json: Mapped[str] = mapped_column(Text)
     signature: Mapped[str] = mapped_column(String(128))
     received_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class RateCounter(Base):
+    """Requests per API key per minute, shared by every server process using this database."""
+
+    __tablename__ = "rate_counters"
+    key_prefix: Mapped[str] = mapped_column(String(12), primary_key=True)
+    window: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # unix minute
+    count: Mapped[int] = mapped_column(Integer, default=0)

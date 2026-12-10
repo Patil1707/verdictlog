@@ -86,9 +86,11 @@ Events MUST NOT contain personal data. Inputs are referenced by `HMAC-SHA256(sec
 
 ## 7. Profiles
 
-A profile restricts allowed values and defines compliance rules evaluated over verified entries.
+A profile restricts allowed values and defines compliance rules evaluated over verified entries. Each profile has a name, a version and a tier; each rule has a key, a title, a severity and optionally a `reference` to the law or policy it maps to. Reports include the profile version and each finding's reference.
 
-`us.prior_auth.v1`:
+Built-in profiles: `generic.v1` (no rules) and `us.prior_auth.v1`. Further profiles ("rule packs") are separate packages loaded at start-up; see [RULE_PACKS.md](RULE_PACKS.md).
+
+`us.prior_auth.v1` is the **community baseline**: four starter checks for testing, demos and self-hosting. It is not mapped to a specific state law and is not legal advice. Production rule packs that track individual state and federal requirements as they change are maintained separately.
 - **Outcomes:** approve, deny, partial, pend.
 - **Human roles:** physician, nurse, pharmacist, psychologist, dentist, non_clinical.
 - **Rules:**

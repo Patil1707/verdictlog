@@ -178,7 +178,7 @@ async function viewOverview(name) {
     <div class="card">
       <h2>Compliance findings <span class="hint">· ${esc(r.profile)}</span></h2>
       ${r.findings.length ? `<table><tr><th>Rule</th><th>Severity</th><th>Cases</th></tr>
-        ${r.findings.map((f) => `<tr><td>${esc(f.title)}${f.count ? `<div class="hint">${f.subjects.slice(0, 8).map((s) => `<a href="#/s/${n}/subject/${encodeURIComponent(s)}">${esc(s)}</a>`).join(", ")}${f.count > 8 ? " …" : ""}</div>` : ""}</td>
+        ${r.findings.map((f) => `<tr><td>${esc(f.title)}${f.reference ? `<div class="hint">${esc(f.reference)}</div>` : ""}${f.count ? `<div class="hint">${f.subjects.slice(0, 8).map((s) => `<a href="#/s/${n}/subject/${encodeURIComponent(s)}">${esc(s)}</a>`).join(", ")}${f.count > 8 ? " …" : ""}</div>` : ""}</td>
           <td>${f.count ? sevPill(f.severity) : `<span class="pill good">ok</span>`}</td><td>${f.count}</td></tr>`).join("")}</table>`
         : `<div class="empty">This profile has no rules.</div>`}
       <h2 style="margin-top:20px">AI model versions</h2>

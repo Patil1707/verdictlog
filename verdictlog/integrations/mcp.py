@@ -89,12 +89,16 @@ class RecordingProxy:
     async def __aexit__(self, *exc) -> None:
         await self._stack.aclose()
 
+    def _upstream(self) -> Client:
+        if self._client is None:
+            raise RuntimeError("RecordingProxy must be used inside 'async with'")
+        return self._client
+
     async def _list_tools(self, ctx, params) -> types.ListToolsResult:
-        assert self._client is not None
-        return await self._client.list_tools(cursor=params.cursor if params else None)
+        return await self._upstream().list_tools(cursor=params.cursor if params else None)
 
     async def _call_tool(self, ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
-        assert self._client is not None
+        upstream = self._upstream()
         rec, tool, args = self.recorder, params.name, params.arguments or {}
         try:
             started = await anyio.to_thread.run_sync(
@@ -103,7 +107,7 @@ class RecordingProxy:
             return types.CallToolResult(is_error=True, content=[types.TextContent(
                 type="text", text=f"Refused: this call could not be recorded, so it was not run. ({e})")])
         try:
-            result = await self._client.call_tool(tool, args)
+            result = await upstream.call_tool(tool, args)
         except Exception as e:
             await anyio.to_thread.run_sync(lambda: self._safe_executed(tool, started, error=e))
             raise

@@ -148,6 +148,8 @@ Settings come from environment variables:
 | `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a new checkpoint |
 | `VL_WITNESS_URLS` | (none) | Comma-separated outside witnesses |
 | `VL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
+| `VL_RATE_LIMIT_BACKEND` | `auto` | `database` shares the limit across server processes; `auto` uses it unless on SQLite |
+| `VL_MAX_BODY_BYTES` | `2000000` | Larger requests are refused (413) before being read |
 
 ### Outside witness
 
@@ -163,6 +165,28 @@ The witness:
 - cosigns a checkpoint only with a consistency proof that the log only grew
 - refuses rollbacks and forks, and keeps them as evidence at `GET /v1/evidence`
 
+## Compliance profiles
+
+`us.prior_auth.v1` is the **community baseline** for AI-assisted prior authorization. It has four starter checks:
+- a denial not decided by a licensed clinician
+- a denial reviewed by a non-clinician
+- a clinician agreeing with an AI denial in under 60 seconds
+- a member who was never notified
+
+Use it for testing, demos and self-hosting. It isn't mapped to a specific state law and isn't legal advice.
+
+Rule packs that track individual state and federal requirements as they change, such as California SB 1120, are maintained separately and plug in as installable packages. See [docs/RULE_PACKS.md](docs/RULE_PACKS.md) to write your own, and run `verdictlog profiles` to list what's installed.
+
+## Security
+
+- API keys are stored hashed, scoped by permission and limited per minute (shared across processes on Postgres).
+- Event fields are strictly validated; unknown fields and free text where a reference is expected are rejected.
+- Requests over `VL_MAX_BODY_BYTES` are refused before being read.
+- The console is served with a strict Content-Security-Policy and can't be framed.
+- Run the server behind HTTPS (a reverse proxy or your hosting provider): it doesn't terminate TLS itself.
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
 ## How it works
 
 | Layer | Standard |
@@ -173,6 +197,7 @@ The witness:
 | Witnessing | Cosigning witnesses in the transparency-log model (as in Sigsum and C2SP tlog-witness) |
 | Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side |
 | Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`) |
+| Rule packs | Installable plug-ins with versions and legal references ([docs/RULE_PACKS.md](docs/RULE_PACKS.md)) |
 
 Read the full [specification](docs/SPEC.md).
 

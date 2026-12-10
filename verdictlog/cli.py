@@ -229,6 +229,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("create-stream"); a.add_argument("org"); a.add_argument("name")
     a.add_argument("--profile", default="generic.v1")
     sub.add_parser("checkpoint")
+    sub.add_parser("profiles", help="list compliance profiles, including installed rule packs")
     sub.add_parser("rotate-signing-key")
     args = p.parse_args(argv)
     if args.cmd == "demo":
@@ -237,6 +238,13 @@ def main(argv=None) -> int:
         return cmd_serve(args)
     if args.cmd == "witness":
         return cmd_witness(args)
+    if args.cmd == "profiles":
+        from .profiles import PROFILES
+        for p in PROFILES.values():
+            print(f"{p.name}  (v{p.version}, {p.tier}, from {p.source}): {len(p.rules)} rules")
+            for r in p.rules:
+                print(f"    [{r.severity}] {r.key}: {r.title}" + (f"  ({r.reference})" if r.reference else ""))
+        return 0
     if args.cmd == "mcp-proxy":
         from .integrations.mcp import run_proxy
         cmd = args.command[1:] if args.command[:1] == ["--"] else args.command

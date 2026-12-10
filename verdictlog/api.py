@@ -29,8 +29,8 @@ from .canonical import CanonicalError, canonical_bytes
 from .config import Settings
 from .db import make_engine
 from .keys import KeyRing, verify
-from .models import Base, Org, Stream
-from .profiles import PROFILES, summarize
+from .models import Base, Org, RateCounter, Stream
+from .profiles import PROFILES, describe, summarize
 
 log = logging.getLogger("verdictlog")
 
@@ -50,6 +50,8 @@ class BatchIn(BaseModel):
 
 
 class RateLimiter:
+    """In-memory sliding window. Per process: use DatabaseRateLimiter when running several."""
+
     def __init__(self, per_minute: int):
         self.per_minute = per_minute
         self.hits: dict[str, deque] = defaultdict(deque)
@@ -65,6 +67,88 @@ class RateLimiter:
                 return False
             q.append(now)
             return True
+
+
+class DatabaseRateLimiter:
+    """Fixed one-minute windows counted in the database, so all server processes share the limit."""
+
+    def __init__(self, per_minute: int, engine):
+        self.per_minute, self.engine = per_minute, engine
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        elif engine.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
+        else:  # pragma: no cover
+            raise ValueError(f"database rate limiting is not supported on {engine.dialect.name}")
+        self._insert = insert
+        self._calls = 0
+
+    def allow(self, key: str) -> bool:
+        window = int(time.time() // 60)
+        t = RateCounter.__table__
+        stmt = self._insert(t).values(key_prefix=key, window=window, count=1)
+        stmt = stmt.on_conflict_do_update(index_elements=[t.c.key_prefix, t.c.window],
+                                          set_={"count": t.c.count + 1}).returning(t.c.count)
+        with self.engine.begin() as conn:
+            count = conn.execute(stmt).scalar_one()
+            self._calls += 1
+            if self._calls % 1000 == 0:  # tidy up old windows now and then
+                conn.execute(t.delete().where(t.c.window < window - 5))
+        return count <= self.per_minute
+
+
+class BodyLimitMiddleware:
+    """Refuse request bodies above max_bytes with 413, without reading them into memory first."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app, self.max_bytes = app, max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        length = dict(scope.get("headers") or []).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.max_bytes):
+            return await self._reject(send)
+        seen, started, refused = 0, False, False
+
+        async def tracking_send(message):
+            nonlocal started
+            if refused:  # we already answered 413; drop whatever the app tries to send
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        async def limited_receive():
+            nonlocal seen, refused
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_bytes:
+                    if not started and not refused:
+                        refused = True
+                        await self._reject(send)
+                    raise _BodyTooLarge()
+            return message
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _BodyTooLarge:
+            pass
+
+    async def _reject(self, send):
+        body = json.dumps({"detail": f"request body larger than {self.max_bytes} bytes"}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+CONSOLE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None]:
@@ -91,7 +175,11 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
     Base.metadata.create_all(engine)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     keys = KeyRing(settings.keys_dir)
-    limiter = RateLimiter(settings.rate_limit_per_minute)
+    backend = settings.rate_limit_backend
+    if backend == "auto":
+        backend = "memory" if engine.dialect.name == "sqlite" else "database"
+    limiter = (DatabaseRateLimiter(settings.rate_limit_per_minute, engine) if backend == "database"
+               else RateLimiter(settings.rate_limit_per_minute))
 
     witness_http = witness_clients or {u: httpx.Client(base_url=u, timeout=10) for u in settings.witness_urls}
 
@@ -167,7 +255,15 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         rid = request.headers.get("x-request-id") or uuid.uuid4().hex
         response = await call_next(request)
         response.headers["X-Request-ID"] = rid
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith("/console"):
+            response.headers["Content-Security-Policy"] = CONSOLE_CSP
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Cache-Control"] = "no-store"
         return response
+
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
 
     @app.exception_handler(service.NotFound)
     async def _nf(_, e):
@@ -229,9 +325,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
 
     @app.get("/v1/profiles")
     def profiles():
-        return {"profiles": [{"name": p.name, "description": p.description,
-                              "outcomes": sorted(p.outcomes) if p.outcomes else None,
-                              "rules": [{"key": r.key, "title": r.title, "severity": r.severity} for r in p.rules]}
+        return {"profiles": [dict(describe(p), outcomes=sorted(p.outcomes) if p.outcomes else None)
                              for p in PROFILES.values()]}
 
     # ---------- streams ----------
