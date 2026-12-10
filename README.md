@@ -1,5 +1,7 @@
 # ProofLedger
 
+[![tests](https://github.com/Patil1707/proofledger/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/proofledger/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+
 **Prove what your AI did.** ProofLedger is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
 
 Anyone can verify the records on their own machine, in a browser or with the CLI, without trusting the server.
@@ -142,8 +144,6 @@ Not yet done:
 pip install -e ".[server,dev]"
 pytest
 ```
-
-The `app/` and `proofdemo/` folders hold earlier prototypes; see [docs/OTHER_APPS.md](docs/OTHER_APPS.md).
 
 ## License
 

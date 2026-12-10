@@ -16,3 +16,20 @@ research_notes/
 *.db
 *.db-wal
 *.db-shm
+
+# Earlier prototypes and sales demo: kept locally, not in the public repo
+/app/
+/proofdemo/
+/sdk/
+/scripts/
+Dockerfile
+.dockerignore
+.env.example
+requirements.txt
+requirements-dev.txt
+docs/OTHER_APPS.md
+tests/conftest.py
+tests/test_api.py
+tests/test_ledger.py
+tests/test_scoring.py
+tests/test_proofdemo.py

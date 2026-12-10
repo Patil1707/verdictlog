@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -28,7 +28,10 @@ dev = ["pytest>=8"]
 proofledger = "proofledger.cli:main"
 
 [tool.setuptools]
-packages = ["proofledger"]
+packages = ["proofledger", "proofledger.console"]
 
 [tool.setuptools.package-data]
 proofledger = ["console/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
