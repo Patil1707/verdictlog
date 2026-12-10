@@ -89,5 +89,5 @@ jobs:
           python -m zipfile -l dist/*.whl | grep -q "entry_points.txt"
       - name: Install the wheel and run the demo setup
         run: |
-          python -m pip install "$(ls dist/*.whl)[server]"
-          cd "$RUNNER_TEMP" && verdictlog demo --no-serve --dir ./demo
+          python -m pip install "$(ls dist/*.whl)"
+          cd "$RUNNER_TEMP" && verdictlog demo --no-serve --no-browser --dir ./demo

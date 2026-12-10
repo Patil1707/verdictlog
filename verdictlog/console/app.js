@@ -7,6 +7,13 @@
 const $app = document.getElementById("app");
 const $crumbs = document.getElementById("crumbs");
 const $signout = document.getElementById("signout");
+// One-click sign-in for `verdictlog demo`: the key arrives in the URL fragment (never sent to
+// the server), is kept for this tab only, and is removed from the address bar straight away.
+if (location.hash.startsWith("#key=")) {
+  const k = decodeURIComponent(location.hash.slice(5));
+  if (/^vl_[0-9a-f]{12}_[A-Za-z0-9_-]{20,}$/.test(k)) sessionStorage.setItem("vl_key", k);
+  history.replaceState(null, "", location.pathname + location.search + "#/");
+}
 const state = { key: sessionStorage.getItem("vl_key") || "", records: {}, reports: {} };
 
 // ---------- helpers ----------

@@ -24,17 +24,17 @@ AI agents now approve claims, screen applicants, move money and send emails. Whe
 
 Ordinary logs can be edited by anyone with database access. Verdictlog records can't be changed without detection.
 
-## 5-minute quickstart
+## 60-second quickstart
 
 ```bash
-pip install -e ".[server]"        # from a clone of this repo
-verdictlog demo                  # sample data + web console
+pip install "git+https://github.com/Patil1707/verdictlog"    # soon: pip install verdictlog
+verdictlog demo
 ```
 
-Open the printed URL and paste the printed API key. You'll see:
+Your browser opens the console, already signed in, with an AI-assisted prior-authorization stream (synthetic data). You'll see:
 
-- an AI-assisted prior-authorization stream (synthetic data)
 - compliance findings, such as a denial with no clinician or an 18-second "rubber stamp" review
+- each case's timeline: what the AI proposed, who reviewed it and for how long, the final decision
 - a **Verify in this browser** button that re-checks every hash, signature and Merkle root locally
 
 ## Log decisions from your agent
@@ -231,7 +231,7 @@ Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres,
 ## Development
 
 ```bash
-pip install -e ".[server,dev]"
+pip install -e ".[dev]"
 pytest                                                   # SQLite
 VL_TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/postgres pytest   # also Postgres
 ```

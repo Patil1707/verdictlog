@@ -94,16 +94,23 @@ def cmd_demo(args) -> int:
     s.commit()
     s.close()
     url = f"http://localhost:{args.port}"
+    signin = f"{url}/console/#key={token}"
     print("\nVerdictlog demo is ready (synthetic data only).\n", flush=True)
-    print(f"  Console:  {url}")
+    print(f"  Console:  {signin}")
     print(f"  API key:  {token}")
     print(f"  API docs: {url}/docs\n")
-    print("Paste the key into the console. Data lives in", args.dir, "\n", flush=True)
+    print("The console link signs you in. Data lives in", args.dir, "\n", flush=True)
     if args.no_serve:
         return 0
+    import threading
+    import webbrowser
+
     import uvicorn
 
     from .api import create_app
+    if not args.no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(signin)).start()
+    print("Press Ctrl+C to stop.", flush=True)
     uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
@@ -200,6 +207,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("demo", help="set up sample data and open the web console")
     a.add_argument("--port", type=int, default=8030); a.add_argument("--dir", default="./verdictlog-demo")
     a.add_argument("--no-serve", action="store_true")
+    a.add_argument("--no-browser", action="store_true", help="don't open the console in a browser")
     a = sub.add_parser("serve", help="run the ledger server")
     a.add_argument("--host", default="127.0.0.1"); a.add_argument("--port", type=int, default=8030)
     a = sub.add_parser("witness", help="run an outside witness")
