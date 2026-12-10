@@ -38,3 +38,6 @@ proofledger-demo/
 
 # Launch drafts, private
 launch/
+
+# Local manual-test data
+manual-test/
