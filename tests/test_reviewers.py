@@ -25,7 +25,8 @@ def make(tmp_path):
     Base.metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as s:
         org = service.create_org(s, "acme", "Acme")
-        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin",
+                                                "reviewers:admin"])
         s.commit()
     c = TestClient(app, headers={"Authorization": f"Bearer {key}"})
     assert c.post("/v1/streams", json={"name": "pa", "profile": "us.prior_auth.v2"}).status_code in (200, 201)
@@ -104,7 +105,9 @@ def test_v2_rules_catch_each_gap(tmp_path):
     ev = [R.enrollment_event("ph-101", k1.public_hex, "physician"),
           R.enrollment_event("ph-102", k2.public_hex, "physician"),
           R.credential_event("ph-101", "1234567893", GOOD_LOOKUP, license_state="CA"),
-          R.credential_event("ph-102", "1234567893", dict(GOOD_LOOKUP, status="D"))]       # deactivated NPI
+          R.credential_event("ph-102", "1234567893", dict(GOOD_LOOKUP, status="D")),       # deactivated NPI
+          R.license_check_event("ph-101", "CA", "A12345", "active", "ca-medical-board"),
+          R.license_check_event("ph-102", "CA", "A67890", "active", "ca-medical-board")]
     # clean: signed, credentialed, viewed evidence
     ev += [ai_deny("ok"), viewed("ok", "ph-101"), k1.sign(review("ok")), final("ok"), notice("ok")]
     # unsigned review
@@ -125,6 +128,7 @@ def test_v2_rules_catch_each_gap(tmp_path):
     assert f["unsigned_review"] == ["unsigned", "wrongkey"]
     assert f["uncredentialed_reviewer"] == ["badcred"]
     assert f["no_evidence_viewed"] == ["blind"]
+    assert f["unlicensed_reviewer"] == []
     assert "ok" not in sum(f.values(), [])
     assert rep["signed_reviews"] == 3 and rep["reviews"] == 5 and rep["enrolled_reviewers"] == 2
     assert rep["subjects"] == 5        # reviewer and credential events are not cases

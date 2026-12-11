@@ -235,3 +235,4 @@ def test_console_is_served_and_demo_command_sets_up(tmp_path):
     assert rep["profile"] == "us.prior_auth.v2" and rep["verified"] and f["adverse_without_clinician"] == 2
     assert f["rubber_stamp"] == 2 and f["not_notified"] == 1 and f["unsigned_review"] == 1
     assert f["uncredentialed_reviewer"] == 1 and f["no_evidence_viewed"] == 1 and rep["signed_reviews"] == 14
+    assert f["unlicensed_reviewer"] == 1 and "case-1008" in [x for x in rep["findings"] if x["rule"] == "unlicensed_reviewer"][0]["subjects"]

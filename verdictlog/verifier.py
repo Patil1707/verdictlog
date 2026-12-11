@@ -6,8 +6,10 @@ Checks, using only public keys you pin:
     the records (RFC 6962 hashing)
   * inclusion proofs (one record is in a signed checkpoint)
   * consistency proofs (a later checkpoint extends an earlier one, append-only)
-  * reviewer signatures: every signed decision.reviewed verifies against the
-    key in it, and that key was enrolled for that reviewer earlier in the log
+  * reviewer signatures (Ed25519 or WebAuthn passkey): every signed
+    decision.reviewed verifies, a passkey's challenge is that exact decision
+    with user presence and verification set, and the key, credential, RP ID
+    and origin match what was enrolled for that reviewer earlier in the log
 
 CLI:
     verdictlog verify --base http://host:8030 --stream prior-auth --api-key vl_... [--keys keys.json]
@@ -15,11 +17,14 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import sys
 
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 GENESIS = "0" * 64
@@ -126,24 +131,71 @@ def check_records(records: list[dict], keys: dict[str, str]) -> tuple[bool, int,
 REVIEW_DOMAIN = b"verdictlog.review/v1\n"
 
 
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _b64e(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _passkey_ok(att: dict, body: dict, enr: dict) -> str | None:
+    """W3C WebAuthn assertion checks against the enrolled passkey. Returns a problem or None."""
+    try:
+        cdj = _b64d(att["client_data_json"])
+        cd = json.loads(cdj)
+        ad = _b64d(att["authenticator_data"])
+        challenge = _b64e(hashlib.sha256(REVIEW_DOMAIN + canonical(body)).digest())
+        if cd.get("type") != "webauthn.get" or cd.get("challenge") != challenge or cd.get("crossOrigin"):
+            return "passkey assertion is not for this decision"
+        if len(ad) < 37 or not ad[32] & 0x01 or not ad[32] & 0x04:
+            return "passkey did not confirm user presence and verification"
+        if ad[:32] != hashlib.sha256(enr.get("rp_id", "").encode()).digest() or cd.get("origin") != enr.get("origin"):
+            return "passkey used for a different site or origin than enrolled"
+        if hashlib.sha256(_b64d(att["credential_id"])).hexdigest() != enr.get("credential_id_sha256"):
+            return "passkey credential is not the enrolled one"
+        pub = serialization.load_der_public_key(_b64d(att["public_key"]))
+        data, sig = ad + hashlib.sha256(cdj).digest(), _b64d(att["signature"])
+        if isinstance(pub, ec.EllipticCurvePublicKey) and pub.curve.name == "secp256r1":
+            pub.verify(sig, data, ec.ECDSA(hashes.SHA256()))
+        elif isinstance(pub, Ed25519PublicKey):
+            pub.verify(sig, data)
+        else:
+            return "unsupported passkey algorithm"
+        return None
+    except (InvalidSignature, ValueError, KeyError, TypeError):
+        return "passkey signature invalid"
+
+
 def check_review_signatures(records: list[dict]) -> tuple[bool, int, str | None]:
     """Check reviewer signatures on their own. Returns (ok, signed_reviews, error)."""
-    enrolled: dict[str, set[str]] = {}
+    enrolled: dict[str, list[dict]] = {}
     signed = 0
     for item in records:
         e = item["entry"]
         ev = e.get("event", {})
         if ev.get("type") == "reviewer.enrolled":
-            enrolled.setdefault(ev.get("subject"), set()).add(ev.get("attrs", {}).get("public_key"))
+            enrolled.setdefault(ev.get("subject"), []).append(ev.get("attrs", {}))
             continue
         att = ev.get("attestation")
         if not att:
             continue
+        who = ev.get("actor", {}).get("id")
         body = {k: v for k, v in ev.items() if k != "attestation"}
-        if att.get("alg") != "ed25519" or not _sig_ok(att.get("key"), REVIEW_DOMAIN + canonical(body), att.get("sig", "")):
-            return False, signed, f"record {e.get('seq')}: reviewer signature invalid"
-        if att.get("key") not in enrolled.get(ev.get("actor", {}).get("id"), set()):
-            return False, signed, f"record {e.get('seq')}: reviewer key was not enrolled for {ev['actor']['id']} before this review"
+        if att.get("alg") == "ed25519":
+            if not _sig_ok(att.get("key"), REVIEW_DOMAIN + canonical(body), att.get("sig", "")):
+                return False, signed, f"record {e.get('seq')}: reviewer signature invalid"
+            if not any(a.get("public_key") == att.get("key") for a in enrolled.get(who, [])):
+                return False, signed, f"record {e.get('seq')}: reviewer key was not enrolled for {who} before this review"
+        elif att.get("alg") == "webauthn":
+            matches = [a for a in enrolled.get(who, []) if a.get("webauthn_public_key") == att.get("public_key")]
+            if not matches:
+                return False, signed, f"record {e.get('seq')}: passkey was not enrolled for {who} before this review"
+            problems = [_passkey_ok(att, body, a) for a in matches]
+            if all(problems):
+                return False, signed, f"record {e.get('seq')}: {problems[0]}"
+        else:
+            return False, signed, f"record {e.get('seq')}: unknown reviewer signature type"
         signed += 1
     return True, signed, None
 

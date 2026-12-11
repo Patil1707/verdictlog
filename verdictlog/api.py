@@ -29,8 +29,10 @@ from .canonical import CanonicalError, canonical_bytes
 from .config import Settings
 from .db import make_engine
 from .keys import KeyRing, verify
-from .models import Base, Org, RateCounter, Stream
+from .migrate import LEDGER, current, ensure_schema
+from .models import Org, RateCounter, Stream
 from .profiles import PROFILES, describe, summarize
+from .reviewers import b64url_encode, review_challenge, review_signing_bytes
 
 log = logging.getLogger("verdictlog")
 
@@ -172,7 +174,9 @@ def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None
 def create_app(settings: Settings | None = None, witness_clients: dict | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
-    Base.metadata.create_all(engine)
+    schema_action = ensure_schema(engine, LEDGER, auto_upgrade=settings.auto_migrate)
+    if schema_action != "current":
+        log.info("database schema %s (revision %s)", schema_action, current(engine, LEDGER))
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     keys = KeyRing(settings.keys_dir)
     backend = settings.rate_limit_backend
@@ -281,7 +285,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         with SessionLocal() as s:
             yield s
 
-    def auth(scope: str):
+    def auth_key(scope: str):
         def dep(authorization: str | None = Header(None), s: Session = Depends(get_session)):
             token = (authorization or "").removeprefix("Bearer ").strip()
             found = service.authenticate(s, token)
@@ -292,8 +296,20 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                 raise HTTPException(403, f"API key lacks scope '{scope}'")
             if not limiter.allow(key.prefix):
                 raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": "60"})
-            return org
+            return org, key
         return dep
+
+    def auth(scope: str):
+        inner = auth_key(scope)
+
+        def dep(found=Depends(inner)):
+            return found[0]
+        return dep
+
+    def require_admin_for(key, events: list) -> None:
+        types = {e.get("type") for e in events if isinstance(e, dict)}
+        if types & service.ADMIN_EVENT_TYPES and "reviewers:admin" not in key.scopes:
+            raise HTTPException(403, "recording reviewer enrolment or credential checks needs scope 'reviewers:admin'")
 
     def stream_info(st: Stream) -> dict:
         return {"name": st.name, "profile": st.profile, "size": st.head_seq, "head_hash": st.head_hash,
@@ -347,14 +363,35 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return stream_info(service.get_stream(s, org, name))
 
     # ---------- events ----------
+    @app.post("/v1/streams/{name}/events/prepare")
+    def prepare_event(name: str, event: dict, org=Depends(auth("events:write")), s: Session = Depends(get_session)):
+        """Validate an event without recording it. Returns it exactly as it would be stored, plus the
+        WebAuthn challenge a reviewer's passkey must sign (base64url SHA-256 of the signing bytes)."""
+        st = service.get_stream(s, org, name)
+        body = {k: v for k, v in event.items() if k != "attestation"}
+        try:
+            ev = service.validate_event(st, body)
+        except ValidationError as e:
+            raise HTTPException(422, json.loads(e.json(include_url=False))) from None
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        payload = ev.payload()
+        return {"event": payload, "challenge": b64url_encode(review_challenge(payload)),
+                "signing_input": review_signing_bytes(payload).decode("utf-8")}
+
     @app.post("/v1/streams/{name}/events")
     def post_event(name: str, event: dict, idempotency_key: str | None = Header(None, max_length=128),
-                   org=Depends(auth("events:write")), s: Session = Depends(get_session)):
+                   found=Depends(auth_key("events:write")), s: Session = Depends(get_session)):
+        org, key = found
+        require_admin_for(key, [event])
         [(rec, created)] = append_or_422(s, org, name, [event], [idempotency_key])
         return JSONResponse(service.export_record(rec), status_code=201 if created else 200)
 
     @app.post("/v1/streams/{name}/events/batch", status_code=201)
-    def post_batch(name: str, body: BatchIn, org=Depends(auth("events:write")), s: Session = Depends(get_session)):
+    def post_batch(name: str, body: BatchIn, found=Depends(auth_key("events:write")),
+                   s: Session = Depends(get_session)):
+        org, key = found
+        require_admin_for(key, [i.event for i in body.events])
         if len(body.events) > settings.max_batch:
             raise HTTPException(413, f"at most {settings.max_batch} events per batch")
         res = append_or_422(s, org, name, [i.event for i in body.events], [i.idempotency_key for i in body.events])

@@ -5,7 +5,7 @@ against it; the report runs its rules over the verified records.
 
 Built in: generic.v1, us.prior_auth.v1 (the community baseline) and
 us.prior_auth.v2 (v1 plus proof of clinical review: reviewer signatures,
-credential checks and evidence viewed). More
+NPI and state licence checks, and evidence viewed). More
 profiles ("rule packs") can be installed as separate Python packages that
 declare an entry point in the `verdictlog.profiles` group; they are picked up
 automatically at start-up. See docs/RULE_PACKS.md.
@@ -19,7 +19,7 @@ from importlib.metadata import entry_points
 from typing import Callable, Iterable
 import logging
 
-from .reviewers import verify_attestation
+from .reviewers import attestation_key, enrollment_key, verify_attestation
 from .schema import DECISION_TYPES, Event
 
 
@@ -72,7 +72,7 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
         ev = item["event"]
         t = ev["type"]
         if t == "reviewer.enrolled":
-            ctx["keys"].setdefault(ev["subject"], []).append((item["seq"], ev["attrs"]["public_key"]))
+            ctx["keys"].setdefault(ev["subject"], []).append((item["seq"], ev["attrs"]))
             continue
         if t == "credential.verified":
             ctx["credentials"].setdefault(ev["subject"], []).append((item["seq"], ev))
@@ -138,21 +138,39 @@ def _clinical_review_items(s):
 
 
 def _signed_by_enrolled_key(item, ctx) -> bool:
+    """Signed by a key (Ed25519 or passkey) enrolled for this reviewer earlier in the log, with every
+    check passing: signature, and for passkeys the challenge, user verification, credential, RP ID, origin."""
     ev = item["event"]
     att = ev.get("attestation")
-    if not att or not verify_attestation(ev):
+    if not att:
         return False
-    return any(seq < item["seq"] and key == att["key"] for seq, key in ctx["keys"].get(ev["actor"]["id"], []))
+    key = attestation_key(att)
+    return any(seq < item["seq"] and enrollment_key(attrs) == key and verify_attestation(ev, attrs)
+               for seq, attrs in ctx["keys"].get(ev["actor"]["id"], []))
 
 
-def _credentialed_at_review(item, ctx) -> bool:
+def _current_check(item, ctx, kind: str, state: str | None = None) -> bool:
+    """The reviewer's latest earlier check of this kind (and state) is verified and unexpired at review time."""
     ev = item["event"]
-    checks = [c for seq, c in ctx["credentials"].get(ev["actor"]["id"], []) if seq < item["seq"]]
+    checks = [c for seq, c in ctx["credentials"].get(ev["actor"]["id"], [])
+              if seq < item["seq"] and c.get("attrs", {}).get("check", "npi") == kind
+              and (state is None or c.get("attrs", {}).get("license_state") == state)]
     if not checks or checks[-1]["outcome"] != "verified":
         return False
     expires = _parse_ts(checks[-1].get("attrs", {}).get("expires_at"))
     when = _parse_ts(ev.get("occurred_at") or item.get("received_at"))
     return expires is None or when is None or when <= expires
+
+
+def _credentialed_at_review(item, ctx) -> bool:
+    return _current_check(item, ctx, "npi")
+
+
+def _jurisdiction(s) -> str | None:
+    for ev in (s["final"], s["proposed"]):
+        if ev and ev.get("attrs", {}).get("jurisdiction"):
+            return ev["attrs"]["jurisdiction"].upper()
+    return None
 
 
 def _viewed_evidence_first(item, s) -> bool:
@@ -181,6 +199,12 @@ def _uncredentialed_reviewer(s):
     return bool(items) and not any(_credentialed_at_review(it, s["ctx"]) for it in items)
 
 
+def _unlicensed_reviewer(s):
+    items = _adverse_clinical(s)
+    state = _jurisdiction(s)
+    return bool(items) and not any(_current_check(it, s["ctx"], "state_license", state) for it in items)
+
+
 def _no_evidence_viewed(s):
     items = _adverse_clinical(s)
     return bool(items) and not any(_viewed_evidence_first(it, s) for it in items)
@@ -203,8 +227,9 @@ PRIOR_AUTH = Profile(
 PRIOR_AUTH_V2 = Profile(
     name="us.prior_auth.v2",
     description=("Community baseline v2: the v1 checks plus proof of clinical review. Each denial's clinical "
-                 "review should be signed with the reviewer's own enrolled key, made by a reviewer whose "
-                 "credential check was current, and preceded by the reviewer opening the case evidence. "
+                 "review should be signed with the reviewer's own enrolled key (passkey or Ed25519), made by a "
+                 "reviewer with a current NPI check and a current state licence check (in the case's "
+                 "jurisdiction, if given), and preceded by the reviewer opening the case evidence. "
                  "Findings are signals to investigate, not legal conclusions; not legal advice."),
     outcomes=PRIOR_AUTH.outcomes,
     human_roles=PRIOR_AUTH.human_roles,
@@ -218,9 +243,13 @@ PRIOR_AUTH_V2 = Profile(
         Rule("unsigned_review", "Denial's clinical review not signed by the reviewer's enrolled key", "high",
              _unsigned_review, description="Without the reviewer's own signature the record shows the system "
                                            "said a clinician decided, not that the clinician did."),
-        Rule("uncredentialed_reviewer", "Reviewer had no current credential check at the time of review",
-             "high", _uncredentialed_reviewer, description="Latest credential check before the review is "
-                                                           "missing, failed or expired."),
+        Rule("uncredentialed_reviewer", "Reviewer's NPI check missing, failed or expired at the time of review",
+             "high", _uncredentialed_reviewer, description="Identity check against the NPI registry. An NPI "
+                                                           "alone does not show the reviewer is licensed."),
+        Rule("unlicensed_reviewer", "No current state licence verification for the reviewer at the time of review",
+             "high", _unlicensed_reviewer, description="Latest state_license check (in the case's jurisdiction, "
+                                                       "when the decision names one) is missing, failed or "
+                                                       "expired."),
         Rule("no_evidence_viewed", "Reviewer opened no case evidence before deciding", "medium",
              _no_evidence_viewed, description="No review.evidence_viewed event by the reviewer for this "
                                               "case before their review."),

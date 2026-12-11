@@ -26,11 +26,14 @@ from .canonical import canonical_bytes, sha256_hex
 from .keys import KeyRing
 from .models import ApiKey, Checkpoint, Cosignature, Org, Record, Stream
 from .profiles import PROFILES
-from .reviewers import verify_attestation
+from .reviewers import attestation_problem
 from .schema import Event
 
 GENESIS = "0" * 64
-SCOPES = {"events:write", "records:read", "checkpoints:write", "streams:admin"}
+SCOPES = {"events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"}
+# Events that describe who may review (enrolment, credential checks) need reviewers:admin as well as
+# events:write, so an ordinary integration key can't enrol a key for a clinician.
+ADMIN_EVENT_TYPES = {"reviewer.enrolled", "credential.verified"}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 _append_lock = threading.Lock()  # serialises appends within one process (SQLite); Postgres also row-locks
 
@@ -121,8 +124,10 @@ def get_stream(s: Session, org: Org, name: str, lock: bool = False) -> Stream:
 def validate_event(stream: Stream, raw: dict) -> Event:
     ev = Event.model_validate(raw)
     PROFILES[stream.profile].validate(ev)
-    if ev.attestation is not None and not verify_attestation(ev.payload()):
-        raise ValueError("reviewer signature does not verify for this event")
+    if ev.attestation is not None:
+        problem = attestation_problem(ev.payload())
+        if problem:
+            raise ValueError(f"reviewer signature rejected: {problem}")
     return ev
 
 

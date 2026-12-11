@@ -9,6 +9,8 @@
     verdictlog reviewer keygen --out ph-101.key                        # a reviewer's own signing key
     verdictlog reviewer enroll --stream S --reviewer-id ph-101 --role physician --public-key HEX
     verdictlog reviewer verify-npi --stream S --reviewer-id ph-101 --npi 1234567893 --license-state CA
+    verdictlog reviewer record-license --stream S --reviewer-id ph-101 --state CA --license A12345 \
+        --status active --source ca-medical-board --license-expires 2028-06-30 --evidence-file board.pdf
 
 Admin (org and key creation is deliberately not exposed over HTTP):
     verdictlog create-org acme "Acme Health"
@@ -17,23 +19,44 @@ Admin (org and key creation is deliberately not exposed over HTTP):
     verdictlog revoke-key <prefix>
     verdictlog checkpoint
     verdictlog rotate-signing-key
+    verdictlog db upgrade | current      # database schema (Alembic); see VL_AUTO_MIGRATE
 """
 from __future__ import annotations
 
 import argparse
 import sys
 
-ALL_SCOPES = ["events:write", "records:read", "checkpoints:write", "streams:admin"]
+ALL_SCOPES = ["events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"]
 
 
 def _session(settings):
     from sqlalchemy.orm import sessionmaker
 
     from .db import make_engine
-    from .models import Base
+    from .migrate import LEDGER, ensure_schema
     engine = make_engine(settings.database_url)
-    Base.metadata.create_all(engine)
+    ensure_schema(engine, LEDGER, auto_upgrade=settings.auto_migrate)
     return sessionmaker(engine, expire_on_commit=False)()
+
+
+def cmd_db(args) -> int:
+    import os
+
+    from .config import Settings
+    from .db import make_engine
+    from . import migrate as M
+    target = M.TARGETS[args.target]
+    url = args.database_url or (Settings.from_env().database_url if args.target == "ledger"
+                                else os.environ.get("VLW_DATABASE_URL", "sqlite:///./witness-data/witness.db"))
+    engine = make_engine(url)
+    if args.action == "current":
+        print(f"{target.name}: at {M.current(engine, target) or 'no revision'} (latest {M.head(target)})")
+        return 0
+    if args.action == "upgrade":
+        print(f"{target.name}: {M.ensure_schema(engine, target, auto_upgrade=True)}, now at {M.current(engine, target)}")
+        return 0
+    M.revision(engine, target, args.message, autogenerate=True)   # contributors only
+    return 0
 
 
 def _demo_npi(base: int) -> str:
@@ -46,30 +69,42 @@ def _demo_npi(base: int) -> str:
 def _demo_events() -> list[dict]:
     """A small, synthetic prior-auth story with a few problems to find.
 
-    Reviewers are enrolled with their own signing keys and credential-checked
-    (against a synthetic registry answer, not the real NPPES). Planted
-    problems: no clinician (case-1007), non-clinical reviewer (case-1010),
+    Reviewers are enrolled with their own signing keys (ph-102 with a passkey,
+    the rest with Ed25519 keys), NPI-checked against a synthetic registry
+    answer (not the real NPPES) and licence-checked in CA (synthetic board
+    records). Planted problems: no clinician (case-1007), reviewer not licensed
+    in the case's state (case-1008, NV), non-clinical reviewer (case-1010),
     short reviews (case-1014, case-1020), unsigned review (case-1016),
-    reviewer with a failed credential check (case-1017), no evidence opened
-    before deciding (case-1020), member not notified (case-1022).
+    reviewer with a failed NPI check (case-1017), no evidence opened before
+    deciding (case-1020), member not notified (case-1022).
     """
     from datetime import datetime, timedelta, timezone
 
     from .client import Fingerprinter
-    from .reviewers import ReviewerKey, credential_event, enrollment_event, evidence_viewed_event
+    from .reviewers import (ReviewerKey, SoftwarePasskey, credential_event, enrollment_event, evidence_viewed_event,
+                            license_check_event)
 
     t0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
     ts = lambda minutes: (t0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
     fp = Fingerprinter("demo-only-fingerprint-secret-not-for-real-use")
     people = {"ph-101": "physician", "ph-102": "physician", "ph-103": "nurse", "ph-104": "physician",
               "nc-201": "non_clinical"}
-    keys = {rid: ReviewerKey.generate() for rid in people}
+    # ph-102 signs with a passkey (a software stand-in for Face ID / a security key); the rest with Ed25519 keys.
+    keys = {rid: SoftwarePasskey() if rid == "ph-102" else ReviewerKey.generate() for rid in people}
 
     ev = []
     for n, (rid, role) in enumerate(people.items()):
         npi = _demo_npi(2026_0000 + n)
-        ev.append(enrollment_event(rid, keys[rid].public_hex, role, npi=npi, occurred_at=ts(-3000)))
+        if isinstance(keys[rid], SoftwarePasskey):
+            enr = keys[rid].enrollment_event(rid, role, npi=npi)
+            enr["occurred_at"] = ts(-3000)
+        else:
+            enr = enrollment_event(rid, keys[rid].public_hex, role, npi=npi, occurred_at=ts(-3000))
+        ev.append(enr)
         if role != "non_clinical":
+            ev.append(license_check_event(rid, "CA", f"A{n}0912", "active", source="demo-state-board",
+                                          license_expires="2028-06-30", evidence_sha256=fp.digest(f"board-{rid}"),
+                                          checked_at=t0 - timedelta(days=3)))
             bad = rid == "ph-104"
             lookup = {"found": True, "enumeration_type": "NPI-1", "status": "D" if bad else "A",
                       "response_sha256": fp.digest(f"registry-{rid}"),
@@ -79,6 +114,7 @@ def _demo_events() -> list[dict]:
 
     def ai(s, out, v, at):
         return {"type": "decision.proposed", "subject": s, "outcome": out, "confidence": "0.86", "occurred_at": ts(at),
+                "attrs": {"jurisdiction": "NV" if s == "case-1008" else "CA"},
                 "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": v},
                 "policy": {"id": "LS-MRI", "version": "3"}, "reasons": ["therapy<6w"] if out == "deny" else [],
                 "evidence": {"clinical_inputs": fp.digest(f"chart-{s}")}}
@@ -210,6 +246,27 @@ def cmd_reviewer(args) -> int:
         rec = _client_from_env().log(args.stream, ev)
         print(f"Enrolled {args.reviewer_id} at record {rec['entry']['seq']}")
         return 0
+    if args.action == "record-license":
+        evidence = None
+        if args.evidence_file:
+            import hashlib
+            with open(args.evidence_file, "rb") as f:
+                evidence = hashlib.sha256(f.read()).hexdigest()
+        try:
+            ev = R.license_check_event(args.reviewer_id, args.state, args.license, args.status, args.source,
+                                       license_expires=args.license_expires, valid_days=args.valid_days,
+                                       evidence_sha256=evidence)
+        except ValueError as e:
+            raise SystemExit(f"error: {e}")
+        print(f"Licence {ev['attrs']['license_state']} {args.license}: {ev['outcome'].upper()}"
+              + (f"  ({', '.join(ev['reasons'])})" if ev["reasons"] else "")
+              + f"; counts as current until {ev['attrs']['expires_at']}")
+        if args.dry_run:
+            print(json.dumps(ev, indent=2))
+            return 0 if ev["outcome"] == "verified" else 2
+        rec = _client_from_env().log(args.stream, ev)
+        print(f"Recorded licence check at record {rec['entry']['seq']}")
+        return 0 if ev["outcome"] == "verified" else 2
     # verify-npi
     lookup = R.lookup_npi(args.npi)
     ev = R.credential_event(args.reviewer_id, args.npi, lookup, license_state=args.license_state,
@@ -341,6 +398,11 @@ def main(argv=None) -> int:
             a.add_argument("--fail-closed", action="store_true",
                            help="refuse a tool call if it cannot be recorded")
             a.add_argument("command", nargs=argparse.REMAINDER, help="-- then the upstream server command")
+    a = sub.add_parser("db", help="database schema: upgrade, show the current revision, or write a new migration")
+    a.add_argument("action", choices=["upgrade", "current", "revision"])
+    a.add_argument("--target", choices=["ledger", "witness"], default="ledger")
+    a.add_argument("--database-url", help="default: VL_DATABASE_URL (ledger) or VLW_DATABASE_URL (witness)")
+    a.add_argument("-m", "--message", default="schema change", help="for `revision`")
     a = sub.add_parser("reviewer", help="reviewer keys, enrolment and credential checks (proof of clinical review)")
     rsub = a.add_subparsers(dest="action", required=True)
     r = rsub.add_parser("keygen", help="create a reviewer's own signing key")
@@ -353,6 +415,16 @@ def main(argv=None) -> int:
     r.add_argument("--license-state", help="two-letter state that must list a licence, e.g. CA")
     r.add_argument("--valid-days", type=int, default=90, help="how long the check counts as current")
     r.add_argument("--dry-run", action="store_true", help="look up and print, don't record")
+    r = rsub.add_parser("record-license", help="record a state licence verification from the state board or a CVO")
+    r.add_argument("--stream"); r.add_argument("--reviewer-id", required=True)
+    r.add_argument("--state", required=True, help="two-letter state, e.g. CA")
+    r.add_argument("--license", required=True, help="licence number as the board lists it")
+    r.add_argument("--status", required=True, help="status as the board shows it, e.g. active, expired, suspended")
+    r.add_argument("--source", required=True, help="where the status came from, e.g. ca-medical-board")
+    r.add_argument("--license-expires", help="board expiry date, YYYY-MM-DD")
+    r.add_argument("--evidence-file", help="the board's record (PDF, page, API response); only its SHA-256 is logged")
+    r.add_argument("--valid-days", type=int, default=365, help="re-check at least this often")
+    r.add_argument("--dry-run", action="store_true", help="print the event, don't record")
     a = sub.add_parser("create-org"); a.add_argument("slug"); a.add_argument("name")
     a = sub.add_parser("create-key"); a.add_argument("org"); a.add_argument("--scopes", nargs="+", required=True)
     a.add_argument("--label", default="")
@@ -376,9 +448,11 @@ def main(argv=None) -> int:
             for r in p.rules:
                 print(f"    [{r.severity}] {r.key}: {r.title}" + (f"  ({r.reference})" if r.reference else ""))
         return 0
+    if args.cmd == "db":
+        return cmd_db(args)
     if args.cmd == "reviewer":
-        if args.action == "verify-npi" and not args.dry_run and not args.stream:
-            p.error("verify-npi needs --stream (or --dry-run)")
+        if args.action in ("verify-npi", "record-license") and not args.dry_run and not args.stream:
+            p.error(f"{args.action} needs --stream (or --dry-run)")
         return cmd_reviewer(args)
     if args.cmd == "mcp-proxy":
         from .integrations.mcp import run_proxy

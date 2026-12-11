@@ -94,13 +94,64 @@ async function verifyInclusion(index, size, leaf, proof, root) {
   return sn === 0 && eq(r, root);
 }
 
-// A reviewer's own signature over a review event (see verdictlog/reviewers.py).
-async function checkReviewSig(ev) {
+// ---------- reviewer signatures (see verdictlog/reviewers.py) ----------
+const REVIEW_DOMAIN = "verdictlog.review/v1\n";
+const b64d = (t) => { t = t.replace(/-/g, "+").replace(/_/g, "/"); t += "=".repeat((4 - (t.length % 4)) % 4); return Uint8Array.from(atob(t), (c) => c.charCodeAt(0)); };
+const b64e = (b) => { b = new Uint8Array(b); let t = ""; for (const x of b) t += String.fromCharCode(x); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const reviewBody = (ev) => Object.fromEntries(Object.entries(ev).filter(([k]) => k !== "attestation"));
+const reviewChallenge = async (ev) => b64e(await sha256(enc.encode(REVIEW_DOMAIN + canonical(reviewBody(ev)))));
+
+// ECDSA signatures from authenticators are ASN.1 DER; WebCrypto wants raw r||s.
+function derToRaw(der) {
+  let i = 2;
+  if (der[0] !== 0x30) throw new Error("not DER");
+  if (der[1] & 0x80) i += der[1] & 0x7f;
+  const int = () => {
+    if (der[i++] !== 2) throw new Error("not DER");
+    const len = der[i++]; let v = der.slice(i, i + len); i += len;
+    while (v.length > 32 && v[0] === 0) v = v.slice(1);
+    if (v.length > 32) throw new Error("bad integer");
+    const o = new Uint8Array(32); o.set(v, 32 - v.length); return o;
+  };
+  const r = int(), sv = int();
+  return concat(r, sv);
+}
+
+// W3C WebAuthn assertion checks against one enrollment. true / false / null (browser can't check).
+async function passkeyOk(att, body, enr) {
+  try {
+    const cdj = b64d(att.client_data_json), cd = JSON.parse(new TextDecoder().decode(cdj)), ad = b64d(att.authenticator_data);
+    const challenge = b64e(await sha256(enc.encode(REVIEW_DOMAIN + canonical(body))));
+    if (cd.type !== "webauthn.get" || cd.challenge !== challenge || cd.crossOrigin) return false;
+    if (ad.length < 37 || !(ad[32] & 0x01) || !(ad[32] & 0x04)) return false;
+    if (!eq(ad.slice(0, 32), await sha256(enc.encode(enr.rp_id || ""))) || cd.origin !== enr.origin) return false;
+    if (hex(await sha256(b64d(att.credential_id))) !== enr.credential_id_sha256) return false;
+    const data = concat(ad, await sha256(cdj)), sig = b64d(att.signature), spki = b64d(att.public_key);
+    if (String(enr.webauthn_alg) === "-8") {
+      try {
+        const k = await crypto.subtle.importKey("spki", spki, { name: "Ed25519" }, false, ["verify"]);
+        return await crypto.subtle.verify({ name: "Ed25519" }, k, sig, data);
+      } catch { return null; }
+    }
+    const k = await crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, k, derToRaw(sig), data);
+  } catch { return false; }
+}
+
+// Check one signed review against what was enrolled for its reviewer before it.
+async function checkReviewSig(ev, enrollments = []) {
   const att = ev.attestation;
   if (!att) return undefined;
-  const body = Object.fromEntries(Object.entries(ev).filter(([k]) => k !== "attestation"));
-  const msg = enc.encode("verdictlog.review/v1\n" + canonical(body));
-  return att.alg === "ed25519" ? await edVerify(att.key, msg, att.sig) : false;
+  if (att.alg === "ed25519") {
+    const ok = await edVerify(att.key, enc.encode(REVIEW_DOMAIN + canonical(reviewBody(ev))), att.sig);
+    return ok === null ? null : ok && enrollments.some((a) => a.public_key === att.key);
+  }
+  if (att.alg === "webauthn") {
+    const results = [];
+    for (const a of enrollments.filter((a) => a.webauthn_public_key === att.public_key)) results.push(await passkeyOk(att, reviewBody(ev), a));
+    return results.includes(true) ? true : results.includes(null) ? null : false;
+  }
+  return false;
 }
 
 // Walk the records in order: a review signature only counts if its key was enrolled for that reviewer earlier.
@@ -108,10 +159,9 @@ async function reviewSigStatus(recs) {
   const enrolled = {}, status = {};
   for (const r of recs) {
     const e = r.entry.event;
-    if (e.type === "reviewer.enrolled") { (enrolled[e.subject] ||= new Set()).add(e.attrs?.public_key); continue; }
+    if (e.type === "reviewer.enrolled") { (enrolled[e.subject] ||= []).push(e.attrs || {}); continue; }
     if (!e.attestation) continue;
-    const ok = await checkReviewSig(e);
-    status[r.entry.seq] = ok === null ? null : ok === true && !!enrolled[e.actor.id]?.has(e.attestation.key);
+    status[r.entry.seq] = await checkReviewSig(e, enrolled[e.actor.id] || []);
   }
   return status;
 }
@@ -174,7 +224,7 @@ async function viewStreams() {
 
 function tabs(name, on) {
   const n = encodeURIComponent(name);
-  const t = [["overview", "Overview", `#/s/${n}`], ["records", "Records", `#/s/${n}/records`], ["verify", "Verify", `#/s/${n}/verify`]];
+  const t = [["overview", "Overview", `#/s/${n}`], ["records", "Records", `#/s/${n}/records`], ["verify", "Verify", `#/s/${n}/verify`], ["signoff", "Reviewer sign-off", `#/s/${n}/signoff`]];
   return `<div class="tabs">${t.map(([k, l, h]) => `<a href="${h}" class="${k === on ? "on" : ""}">${l}</a>`).join("")}</div>`;
 }
 
@@ -419,6 +469,111 @@ function bindRows() {
 }
 
 // ---------- router ----------
+// ---------- reviewer sign-off with a passkey (WebAuthn) ----------
+const PK_ROLES = ["physician", "nurse", "pharmacist", "psychologist", "dentist"];
+const credStore = () => JSON.parse(localStorage.getItem("vl_passkeys") || "{}");
+
+async function viewSignoff(name) {
+  const n = encodeURIComponent(name);
+  crumbs([["Streams", "#/"], [name, `#/s/${n}`], ["Reviewer sign-off"]]);
+  const supported = !!(window.PublicKeyCredential && navigator.credentials);
+  const roleOpts = PK_ROLES.map((r) => `<option>${r}</option>`).join("");
+  $app.innerHTML = `
+  <h1>${esc(name)}</h1>${tabs(name, "signoff")}
+  <div class="banner info"><span class="ic">ⓘ</span><div>A reviewer signs their decision with a <strong>passkey</strong> (Face ID, Windows Hello, a security key). The passkey signs a fingerprint of the exact decision, so anyone can later check that this reviewer approved these exact words, without trusting this server.</div></div>
+  ${supported ? "" : `<div class="banner bad"><span class="ic">!</span><div>This browser does not support passkeys.</div></div>`}
+  <div class="card">
+    <h2>1. Enroll a reviewer's passkey</h2>
+    <p class="hint">Done once per reviewer by credentialing staff. Needs an API key with the <span class="mono">reviewers:admin</span> scope.</p>
+    <div class="form">
+      <label>Reviewer ID <input type="text" id="en-id" placeholder="ph-301" maxlength="64"></label>
+      <label>Role <select id="en-role">${roleOpts}</select></label>
+      <label>NPI (optional) <input type="text" id="en-npi" maxlength="10" inputmode="numeric"></label>
+    </div>
+    <button id="enroll" type="button" ${supported ? "" : "disabled"}>Create passkey and enroll</button>
+    <p class="hint" id="en-out"></p>
+  </div>
+  <div class="card">
+    <h2>2. Sign a review decision</h2>
+    <div class="form">
+      <label>Case <input type="text" id="sg-case" placeholder="case-1001" maxlength="128"></label>
+      <label>Reviewer ID <input type="text" id="sg-id" placeholder="ph-301" maxlength="64"></label>
+      <label>Role <select id="sg-role">${roleOpts}</select></label>
+      <label>Decision <select id="sg-out"><option>approve</option><option>deny</option><option>modify</option><option>pend</option></select></label>
+      <label>Time reviewing (minutes) <input type="text" id="sg-min" value="5" inputmode="numeric" maxlength="4"></label>
+    </div>
+    <button id="prepare" type="button" ${supported ? "" : "disabled"}>Review what will be signed</button>
+    <div id="sg-preview"></div>
+    <p class="hint" id="sg-out-msg"></p>
+  </div>`;
+
+  const val = (id) => document.getElementById(id).value.trim();
+  const say = (id, msg, bad) => { const el = document.getElementById(id); el.innerHTML = msg; el.className = bad ? "error" : "hint"; };
+
+  document.getElementById("enroll").addEventListener("click", async (ev) => {
+    const rid = val("en-id"), role = val("en-role"), npi = val("en-npi");
+    if (!rid) return say("en-out", "Enter a reviewer ID.", true);
+    ev.target.disabled = true;
+    try {
+      const cred = await navigator.credentials.create({ publicKey: {
+        rp: { id: location.hostname, name: "Verdictlog" },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: rid, displayName: rid },
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
+        authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+        attestation: "none", timeout: 120000 } });
+      const spki = cred.response.getPublicKey && cred.response.getPublicKey();
+      const alg = cred.response.getPublicKeyAlgorithm && cred.response.getPublicKeyAlgorithm();
+      if (!spki || ![-7, -8].includes(alg)) throw new Error("this authenticator's key type is not supported (need ES256 or EdDSA)");
+      const attrs = { webauthn_public_key: b64e(spki), webauthn_alg: String(alg),
+        credential_id_sha256: hex(await sha256(new Uint8Array(cred.rawId))), rp_id: location.hostname,
+        origin: location.origin, role, ...(npi ? { npi } : {}) };
+      const event = { type: "reviewer.enrolled", subject: rid, occurred_at: new Date().toISOString(),
+        actor: { type: "system", id: "console-credentialing" }, attrs };
+      const r = await api(`/v1/streams/${n}/events`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(event) });
+      const store = credStore(); store[rid] = b64e(cred.rawId); localStorage.setItem("vl_passkeys", JSON.stringify(store));
+      say("en-out", `✓ Passkey enrolled for <strong>${esc(rid)}</strong> as record #${r.entry.seq}.`);
+      document.getElementById("sg-id").value = rid; document.getElementById("sg-role").value = role;
+    } catch (e) { say("en-out", esc(e.message || e), true); }
+    ev.target.disabled = false;
+  });
+
+  document.getElementById("prepare").addEventListener("click", async (ev) => {
+    const subject = val("sg-case"), rid = val("sg-id"), mins = parseInt(val("sg-min"), 10);
+    if (!subject || !rid || !(mins >= 0)) return say("sg-out-msg", "Enter the case, reviewer ID and minutes.", true);
+    const draft = { type: "decision.reviewed", subject, outcome: val("sg-out"), duration_ms: mins * 60000,
+      occurred_at: new Date().toISOString(), actor: { type: "human", id: rid, role: val("sg-role") } };
+    try {
+      const prep = await api(`/v1/streams/${n}/events/prepare`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
+      // Don't trust the server's challenge: recompute it from the exact event shown to the reviewer.
+      const challenge = await reviewChallenge(prep.event);
+      if (challenge !== prep.challenge) throw new Error("server challenge does not match the decision; not signing");
+      document.getElementById("sg-preview").innerHTML = `<p class="hint">You are signing exactly this decision:</p>
+        <pre class="mono json">${esc(JSON.stringify(prep.event, null, 2))}</pre>
+        <button id="sign" type="button">Sign with passkey</button>`;
+      say("sg-out-msg", "");
+      document.getElementById("sign").addEventListener("click", async (e2) => {
+        e2.target.disabled = true;
+        try {
+          const known = credStore()[rid];
+          const a = await navigator.credentials.get({ publicKey: { challenge: b64d(challenge), rpId: location.hostname,
+            allowCredentials: known ? [{ type: "public-key", id: b64d(known) }] : [], userVerification: "required", timeout: 120000 } });
+          const credHash = hex(await sha256(new Uint8Array(a.rawId)));
+          const recs = await allRecords(name);
+          const enr = recs.map((r) => r.entry.event).filter((x) => x.type === "reviewer.enrolled" && x.subject === rid && x.attrs?.credential_id_sha256 === credHash).pop();
+          if (!enr) throw new Error(`this passkey is not enrolled for ${rid}`);
+          const signed = { ...prep.event, attestation: { alg: "webauthn", public_key: enr.attrs.webauthn_public_key,
+            credential_id: b64e(a.rawId), authenticator_data: b64e(a.response.authenticatorData),
+            client_data_json: b64e(a.response.clientDataJSON), signature: b64e(a.response.signature) } };
+          const r = await api(`/v1/streams/${n}/events`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(signed) });
+          state.reports[name] = null; delete state.records[name];
+          say("sg-out-msg", `✓ Signed and recorded as <a href="#/s/${n}/r/${r.entry.seq}">record #${r.entry.seq}</a>. <a href="#/s/${n}/subject/${encodeURIComponent(subject)}">Open the case</a>.`);
+        } catch (e) { say("sg-out-msg", esc(e.message || e), true); e2.target.disabled = false; }
+      });
+    } catch (e) { say("sg-out-msg", esc(e.message || e), true); }
+  });
+}
+
 async function route() {
   if (!state.key) return viewConnect();
   $signout.classList.remove("hidden");
@@ -430,6 +585,7 @@ async function route() {
     const name = parts[1];
     if (parts[2] === "records") return await viewRecords(name, query);
     if (parts[2] === "verify") return await viewVerify(name);
+    if (parts[2] === "signoff") return await viewSignoff(name);
     if (parts[2] === "subject" && parts[3]) return await viewSubject(name, parts[3]);
     if (parts[2] === "r" && parts[3]) return await viewRecord(name, parseInt(parts[3], 10));
     return await viewOverview(name);

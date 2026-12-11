@@ -1,9 +1,9 @@
 """Canonical JSON and hashing.
 
 Canonical form: UTF-8 JSON, object keys sorted, no insignificant whitespace,
-no floating-point numbers (amounts and scores travel as decimal strings).
-Without floats this is a strict subset of RFC 8785 (JCS), so any JCS
-library produces the same bytes.
+no floating-point numbers (amounts and scores travel as decimal strings)
+and no integers beyond +/-(2**53 - 1). With those limits this is a strict
+subset of RFC 8785 (JCS), so any JCS library produces the same bytes.
 """
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ class CanonicalError(ValueError):
 def _check(obj, path="$"):
     if isinstance(obj, float):
         raise CanonicalError(f"{path}: floats are not allowed; send numbers as decimal strings")
+    if isinstance(obj, int) and not isinstance(obj, bool) and abs(obj) > 2**53 - 1:
+        raise CanonicalError(f"{path}: integers beyond 2**53-1 are not allowed (RFC 8785); send a decimal string")
     if isinstance(obj, dict):
         for k, v in obj.items():
             if not isinstance(k, str):

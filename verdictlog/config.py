@@ -15,6 +15,7 @@ class Settings:
     rate_limit_backend: str = "auto"        # memory | database | auto (database unless SQLite)
     max_batch: int = 500
     max_body_bytes: int = 2_000_000         # larger requests are refused with 413 before being read
+    auto_migrate: bool = True               # upgrade the database schema on start; set false to require `verdictlog db upgrade`
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -30,4 +31,5 @@ class Settings:
             rate_limit_backend=get("rate_limit_backend", cls.rate_limit_backend),
             max_batch=int(get("max_batch", cls.max_batch)),
             max_body_bytes=int(get("max_body_bytes", cls.max_body_bytes)),
+            auto_migrate=str(get("auto_migrate", "true")).strip().lower() not in ("0", "false", "no", "off"),
         )

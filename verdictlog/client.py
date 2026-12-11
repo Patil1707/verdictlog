@@ -8,22 +8,32 @@
         "type": "decision.proposed", "subject": "case-8812",
         "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
         "outcome": "deny", "policy": {"id": "LS-MRI", "version": "3"}, "confidence": "0.88",
-        "evidence": {"clinical_inputs": fp.digest(chart_text)},
+        "evidence": {"clinical_inputs": fp.digest(chart_text, purpose="clinical_inputs")},
     })
 
 Fingerprints are HMAC-SHA256 with a secret you keep: they prove later that
 specific inputs were used, without sending the inputs, and cannot be reversed
 by guessing (unlike a plain hash of a name or date of birth).
+
+Pass a `purpose` for each kind of value (member_id, clinical_notes, ...).
+Each purpose gets its own key, derived from your secret with HKDF-SHA256
+(RFC 5869), so fingerprints of one kind can't be matched against another,
+and a key handed over for one purpose reveals nothing about the others.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import re
 import time
 import uuid
 
 import httpx
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+_PURPOSE = re.compile(r"^[a-z0-9_.-]{1,40}$")
 
 
 class Fingerprinter:
@@ -33,12 +43,25 @@ class Fingerprinter:
         if len(secret) < 32:
             raise ValueError("use a secret of at least 32 bytes")
         self._secret = secret
+        self._keys: dict[str, bytes] = {}
 
-    def digest(self, value) -> str:
+    def key_for(self, purpose: str) -> bytes:
+        """The 32-byte HMAC key for one purpose: HKDF-SHA256(secret, info="verdictlog/fingerprint/v1/<purpose>")."""
+        if not _PURPOSE.match(purpose or ""):
+            raise ValueError("purpose must be 1-40 chars of a-z 0-9 _ . -")
+        if purpose not in self._keys:
+            self._keys[purpose] = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                                       info=b"verdictlog/fingerprint/v1/" + purpose.encode()).derive(self._secret)
+        return self._keys[purpose]
+
+    def digest(self, value, purpose: str | None = None) -> str:
+        """HMAC-SHA256 fingerprint. With a purpose (recommended) the key is derived for that
+        purpose; without one the secret is used directly, as in 0.1."""
         data = value if isinstance(value, bytes) else (
             value.encode("utf-8") if isinstance(value, str)
             else json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        return hmac.new(self._secret, data, hashlib.sha256).hexdigest()
+        key = self._secret if purpose is None else self.key_for(purpose)
+        return hmac.new(key, data, hashlib.sha256).hexdigest()
 
 
 class VerdictlogError(Exception):
@@ -78,6 +101,10 @@ class Verdictlog:
         """Append one event. Retries are safe: the same idempotency key is reused."""
         key = idempotency_key or uuid.uuid4().hex
         return self._request("POST", f"/v1/streams/{stream}/events", json=event, headers={"Idempotency-Key": key})
+
+    def prepare(self, stream: str, event: dict) -> dict:
+        """Validate without recording. Returns {"event": as stored, "challenge": passkey challenge, ...}."""
+        return self._request("POST", f"/v1/streams/{stream}/events/prepare", json=event)
 
     def log_batch(self, stream: str, events: list[dict]) -> list[dict]:
         items = [{"event": e, "idempotency_key": uuid.uuid4().hex} for e in events]

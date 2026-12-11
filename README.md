@@ -58,6 +58,8 @@ vl.log("prior-auth", {
 
 Retries are safe: each call carries an idempotency key. Use `log_batch` for up to 500 events at once.
 
+Pass a purpose to keep fingerprints of different kinds of data unlinkable: `fp.digest(member_id, "member_id")` and `fp.digest(member_id, "claim_id")` use different keys derived from your secret (HKDF-SHA256), so the same value gives different fingerprints in different fields.
+
 ## Record agents automatically
 
 ### LangChain / LangGraph
@@ -150,6 +152,9 @@ Settings come from environment variables:
 | `VL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
 | `VL_RATE_LIMIT_BACKEND` | `auto` | `database` shares the limit across server processes; `auto` uses it unless on SQLite |
 | `VL_MAX_BODY_BYTES` | `2000000` | Larger requests are refused (413) before being read |
+| `VL_AUTO_MIGRATE` | `true` | Upgrade the database schema at start-up. Set `false` in production to upgrade explicitly with `verdictlog db upgrade` after a backup; the server then refuses to start on an old schema |
+
+Database schema changes ship as Alembic migrations. `verdictlog db current` shows the schema version, `verdictlog db upgrade` applies new migrations (`--target witness` for a witness database). Databases created by version 0.1 are adopted automatically.
 
 ### Outside witness
 
@@ -181,18 +186,32 @@ Rule packs that track individual state and federal requirements as they change, 
 
 ## Proof of clinical review
 
-Laws such as California SB 1120 say only a licensed physician or other qualified licensed professional may deny care for medical necessity. A database row saying "a clinician reviewed it" is the system's claim. Verdictlog records three things that make it evidence:
+Laws such as California SB 1120 say only a licensed physician or other qualified licensed professional may deny care for medical necessity. A database row saying "a clinician reviewed it" is the system's claim. Verdictlog records four things that make it evidence:
 
 | Question | How it's recorded |
 |---|---|
-| Did *that* clinician make the decision? | The reviewer signs the `decision.reviewed` event with **their own key**, held on their device. The ledger rejects a bad signature on arrival; the verifier and the browser check it again. Keys are tied to a reviewer by a `reviewer.enrolled` event. |
-| Were they licensed? | `credential.verified` records a lookup in the public **NPI registry** (NPPES): active NPI, individual provider, licence listed for the state. The registry response is fingerprinted. |
+| Did *that* clinician make the decision? | The reviewer signs the `decision.reviewed` event **themselves**: with a **passkey** (Face ID, Windows Hello, a security key, via WebAuthn) or an Ed25519 key their app holds. The ledger rejects a bad signature on arrival; the verifier and the browser check it again. Keys are tied to a reviewer by a `reviewer.enrolled` event. |
+| Is their identity real? | `credential.verified` with `check: npi` records a lookup in the public **NPI registry** (NPPES): active NPI, individual provider. The registry response is fingerprinted. |
+| Were they licensed, in the right state? | `credential.verified` with `check: state_license` records a primary-source licence check: the state board (or a credentials-verification service), status, expiry, and a fingerprint of the board's record. An NPI alone does not show a licence. |
 | Did they look at the case? | `review.evidence_viewed` records what the reviewer opened (as fingerprints, never the content) and for how long, before deciding. |
 
+### Passkey sign-off
+
+The passkey signs a fingerprint of the exact decision: the WebAuthn challenge is `SHA-256("verdictlog.review/v1\n" + canonical decision)`. Anyone can later check the reviewer approved those exact words, with the user verified by biometric or PIN, on the enrolled site, without trusting the server.
+
+- In the console, open a stream and choose **Reviewer sign-off**: enroll a passkey, then review and sign a decision. The page recomputes the challenge itself before asking the passkey to sign.
+- From your own app: `POST /v1/streams/{name}/events/prepare` with the draft review returns the normalized event and its challenge. Recompute the challenge, show the reviewer the decision, call `navigator.credentials.get` with it, then post the event with an `attestation` of `alg: "webauthn"` (see the [spec](docs/SPEC.md)).
+
+Enrolling reviewers and recording credential checks need an API key with the `reviewers:admin` scope, so the system that writes decisions can't also vouch for who the reviewers are.
+
+### From the command line
+
 ```bash
-verdictlog reviewer keygen --out ph-101.key            # on the reviewer's device; prints the public key
+verdictlog reviewer keygen --out ph-101.key            # Ed25519 alternative to a passkey; prints the public key
 verdictlog reviewer enroll --stream prior-auth --reviewer-id ph-101 --role physician --public-key <hex>
-verdictlog reviewer verify-npi --stream prior-auth --reviewer-id ph-101 --npi 1234567893 --license-state CA
+verdictlog reviewer verify-npi --stream prior-auth --reviewer-id ph-101 --npi 1234567893
+verdictlog reviewer record-license --stream prior-auth --reviewer-id ph-101 --state CA --license A12345 \
+    --status active --source ca-medical-board --license-expires 2028-06-30 --evidence-file board-record.pdf
 ```
 
 ```python
@@ -200,17 +219,17 @@ from verdictlog.reviewers import ReviewerKey, evidence_viewed_event
 
 key = ReviewerKey.from_private_hex(stored_on_device)
 vl.log("prior-auth", evidence_viewed_event("case-8812", "ph-101", "physician",
-                                           {"clinical_notes": fp.digest(notes)}, duration_ms=240_000))
+                                           {"clinical_notes": fp.digest(notes, "clinical_notes")}, duration_ms=240_000))
 vl.log("prior-auth", key.sign({"type": "decision.reviewed", "subject": "case-8812", "outcome": "deny",
                                "duration_ms": 410_000, "occurred_at": "2026-12-11T15:04:05Z",
                                "actor": {"type": "human", "id": "ph-101", "role": "physician"}}))
 ```
 
-`us.prior_auth.v2` flags a denial when its clinical review is **unsigned** (or signed by a key not enrolled for that reviewer), the reviewer had **no current credential check**, or the reviewer **opened no evidence** first.
+`us.prior_auth.v2` flags a denial when its clinical review is **unsigned** (or signed by a key not enrolled for that reviewer), the reviewer had **no current NPI check**, **no current licence check** (in the case's state, when the decision carries `attrs.jurisdiction`), or **opened no evidence** first. A short review is reported as a signal to look closer, not as proof of a bad review.
 
 Limits, stated plainly:
-- The NPI registry confirms an active NPI and a listed licence. It isn't primary-source licence verification; record a state-board or credentials-verification-service check through the same event when you need one.
-- Today the reviewer key is an Ed25519 key the reviewer's app holds. Passkeys (Face ID, Touch ID, security keys via WebAuthn) are on the roadmap.
+- Passkeys: ES256 and EdDSA are supported (RS256 is not). The signature counter isn't checked, because synced passkeys report zero. Enrollment records the key the browser reported (attestation "none"); it's vouched for by whoever holds `reviewers:admin`, not by the authenticator's maker.
+- Licence checks are as good as the source you record. Verdictlog stores who checked, where, when and a fingerprint of the board's record; it doesn't scrape state boards for you.
 - Evidence-viewed records show what the reviewer's software reported opening. They're as good as the integration that sends them.
 
 ## Security
@@ -227,11 +246,13 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 | Layer | Standard |
 |---|---|
-| Record format | Canonical JSON with no floats (a strict subset of RFC 8785) |
+| Record format | Canonical JSON with no floats or integers beyond 2^53 (a strict subset of RFC 8785) |
 | Per-record integrity | SHA-256 hash chain plus an Ed25519 signature per record, with key IDs and rotation |
 | Log | RFC 6962 / 9162 Merkle tree with signed checkpoints, inclusion proofs and consistency proofs (the Certificate Transparency design) |
 | Witnessing | Cosigning witnesses in the transparency-log model (as in Sigsum and C2SP tlog-witness) |
-| Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side |
+| Reviewer signatures | W3C WebAuthn passkeys (ES256, EdDSA) bound to the exact decision, or Ed25519 |
+| Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side, with a separate HKDF-derived key per purpose |
+| Schema changes | Alembic migrations, checked against the models in CI on SQLite and Postgres |
 | Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`, `us.prior_auth.v2`) |
 | Rule packs | Installable plug-ins with versions and legal references ([docs/RULE_PACKS.md](docs/RULE_PACKS.md)) |
 
@@ -243,7 +264,8 @@ Interactive docs are at `/docs` on a running server. Main endpoints:
 
 | Method | Path | Scope |
 |---|---|---|
-| POST | `/v1/streams/{name}/events` (and `/events/batch`) | `events:write` |
+| POST | `/v1/streams/{name}/events` (and `/events/batch`) | `events:write`; plus `reviewers:admin` for `reviewer.enrolled` and `credential.verified` |
+| POST | `/v1/streams/{name}/events/prepare` | `events:write` (validates a draft and returns its passkey challenge; records nothing) |
 | GET | `/v1/streams/{name}/records` | `records:read` |
 | POST | `/v1/streams/{name}/checkpoints` | `checkpoints:write` |
 | GET | `/v1/streams/{name}/proofs/inclusion?seq=` | `records:read` |
@@ -257,12 +279,11 @@ Version 0.1, early. The cryptography and proofs are tested against an independen
 
 Coming next:
 
-- Database migrations, for safe upgrades between versions (Alembic)
 - Certified timestamps as a second kind of outside witness (RFC 3161)
 - Signing keys held in secure cloud hardware (KMS/HSM)
 - Faster proofs for very large logs (stored Merkle nodes)
-- Passkey reviewer signatures (WebAuthn: Face ID, Touch ID, security keys)
-- Primary-source licence checks (state boards, credentials-verification services)
+- FHIR AuditEvent and Provenance export, for healthcare systems
+- Per-customer signing keys
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

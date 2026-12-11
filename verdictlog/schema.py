@@ -10,7 +10,7 @@ reference, and anything sensitive goes in `evidence` as a keyed fingerprint
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -44,12 +44,32 @@ class Actor(BaseModel):
         return self
 
 
-class Attestation(BaseModel):
-    """A reviewer's own signature over the event (see reviewers.py for the signing input)."""
+def _b64(max_len: int):
+    return Annotated[str, Field(min_length=1, max_length=max_len, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
+class Ed25519Attestation(BaseModel):
+    """A reviewer's own Ed25519 signature over the event (see reviewers.py for the signing input)."""
     model_config = ConfigDict(extra="forbid")
-    alg: Literal["ed25519"] = "ed25519"
+    alg: Literal["ed25519"]
     key: Hex64
     sig: Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
+
+
+class WebAuthnAttestation(BaseModel):
+    """A W3C WebAuthn (passkey) assertion whose challenge is the SHA-256 of the event's signing bytes.
+    Binary fields are base64url without padding, exactly as the authenticator produced them."""
+    model_config = ConfigDict(extra="forbid")
+    alg: Literal["webauthn"]
+    public_key: _b64(200)            # SPKI DER of the credential's public key
+    credential_id: _b64(1400)
+    authenticator_data: _b64(2000)
+    client_data_json: _b64(3000)
+    signature: _b64(200)
+
+
+Attestation = Annotated[Union[Ed25519Attestation, WebAuthnAttestation], Field(discriminator="alg")]
+_ORIGIN = re.compile(r"^(https://[A-Za-z0-9.-]+(:\d+)?|http://localhost(:\d+)?)$")
 
 
 class PolicyRef(BaseModel):
@@ -84,15 +104,28 @@ class Event(BaseModel):
         if t == "review.evidence_viewed" and not self.evidence:
             raise ValueError("review.evidence_viewed needs at least one evidence fingerprint")
         if t == "reviewer.enrolled":
-            if not _HEX64.match(self.attrs.get("public_key", "")):
-                raise ValueError("reviewer.enrolled needs attrs.public_key (64 hex chars, Ed25519)")
-            if not self.attrs.get("role"):
+            a = self.attrs
+            if "webauthn_public_key" in a:
+                if a.get("webauthn_alg") not in ("-7", "-8"):
+                    raise ValueError("passkey enrollment needs attrs.webauthn_alg -7 (ES256) or -8 (EdDSA)")
+                if not _HEX64.match(a.get("credential_id_sha256", "")):
+                    raise ValueError("passkey enrollment needs attrs.credential_id_sha256")
+                if not a.get("rp_id") or not _ORIGIN.match(a.get("origin", "")):
+                    raise ValueError("passkey enrollment needs attrs.rp_id and an https (or localhost) attrs.origin")
+            elif not _HEX64.match(a.get("public_key", "")):
+                raise ValueError("reviewer.enrolled needs attrs.public_key (64 hex, Ed25519) or a passkey "
+                                 "(attrs.webauthn_public_key, webauthn_alg, credential_id_sha256, rp_id, origin)")
+            if not a.get("role"):
                 raise ValueError("reviewer.enrolled needs attrs.role")
         if t == "credential.verified":
             if self.outcome not in CREDENTIAL_OUTCOMES:
                 raise ValueError(f"credential.verified outcome must be one of {list(CREDENTIAL_OUTCOMES)}")
             if not self.attrs.get("source"):
                 raise ValueError("credential.verified needs attrs.source (e.g. nppes)")
+            if self.attrs.get("check", "npi") not in ("npi", "state_license"):
+                raise ValueError("credential.verified attrs.check must be npi or state_license")
+            if self.attrs.get("check") == "state_license" and not self.attrs.get("license_state"):
+                raise ValueError("a state_license check needs attrs.license_state")
         if t in ("reviewer.enrolled", "credential.verified") and self.actor.type == "ai":
             raise ValueError(f"{t} can't be recorded by an AI actor")
         if self.attestation is not None:

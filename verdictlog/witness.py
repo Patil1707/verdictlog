@@ -91,9 +91,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[str]) -> FastAPI:
+def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[str],
+                       auto_migrate: bool = True) -> FastAPI:
+    from .migrate import WITNESS, ensure_schema
     engine = make_engine(database_url)
-    WBase.metadata.create_all(engine)
+    ensure_schema(engine, WITNESS, auto_upgrade=auto_migrate)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     keys = KeyRing(keys_dir)
     trusted = {key_id_for(bytes.fromhex(k)): k for k in trusted_log_keys if k}

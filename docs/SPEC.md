@@ -20,20 +20,27 @@ An event describes one step of an AI-assisted decision.
 | `duration_ms` | integer | no | For reviews: time spent. |
 | `occurred_at` | RFC 3339 string | no | Client clock, for information only. |
 | `attrs` | map token → string (max 30) | no | Extension point. |
-| `attestation` | `{alg: "ed25519", key: 64-hex, sig: 128-hex}` | no | A reviewer's own signature; only on `decision.reviewed` (see 1.1). |
+| `attestation` | `{alg: "ed25519", ...}` or `{alg: "webauthn", ...}` | no | A reviewer's own signature; only on `decision.reviewed` (see 1.1). |
 
 Unknown fields are rejected. A `decision.reviewed` event MUST have a human actor.
 
 ### 1.1 Proof of clinical review
 
-- **`reviewer.enrolled`**: `subject` is the reviewer's id. `attrs.public_key` (64-hex Ed25519) and `attrs.role` are REQUIRED; `attrs.npi` is OPTIONAL. Ties a signing key to a reviewer from that point in the log on. MUST NOT be recorded by an AI actor.
-- **`credential.verified`**: `subject` is the reviewer's id. `outcome` is `verified` or `failed`; `attrs.source` is REQUIRED (e.g. `nppes`). RECOMMENDED attrs: `npi`, `checked_at`, `expires_at`, `npi_status`, `taxonomy`, `license_state`. `evidence.registry_response` SHOULD be the SHA-256 of the exact registry response. `reasons` lists why a check failed.
+- **`reviewer.enrolled`**: `subject` is the reviewer's id; `attrs.role` is REQUIRED; `attrs.npi` is OPTIONAL. It carries either an Ed25519 key, `attrs.public_key` (64-hex), or a passkey: `attrs.webauthn_public_key` (base64url SPKI DER), `attrs.webauthn_alg` (`-7` ES256 or `-8` EdDSA), `attrs.credential_id_sha256` (64-hex SHA-256 of the credential id), `attrs.rp_id` and `attrs.origin` (`https://…`, or `http://localhost…` for development). It ties the key to the reviewer from that point in the log on. MUST NOT be recorded by an AI actor.
+- **`credential.verified`**: `subject` is the reviewer's id. `outcome` is `verified` or `failed`; `attrs.source` is REQUIRED; `attrs.check` is `npi` (the default) or `state_license`. `expires_at` says until when the check counts as current. `reasons` lists why a check failed. MUST NOT be recorded by an AI actor.
+  - `check: npi`: identity in the NPI registry. RECOMMENDED attrs: `npi`, `checked_at`, `npi_status`, `taxonomy`. `evidence.registry_response` SHOULD be the SHA-256 of the exact registry response. An NPI does not establish a licence.
+  - `check: state_license`: a primary-source licence check. `attrs.license_state` (two letters) is REQUIRED; RECOMMENDED: `license_number`, `license_status`, `license_expires`, `checked_at`. `evidence.board_record` SHOULD be the SHA-256 of the board's record. `expires_at` SHOULD be no later than the day after the board's expiry date.
 - **`review.evidence_viewed`**: a human actor and at least one `evidence` fingerprint (what was opened, never the content); `duration_ms` OPTIONAL.
-- **Reviewer signature**: a `decision.reviewed` event MAY carry `attestation`. If present, `occurred_at` is REQUIRED, and `sig` MUST be a valid Ed25519 signature by `key` over
+- **Authority**: a server MUST require a separate permission (`reviewers:admin` in the reference server) to record `reviewer.enrolled` and `credential.verified`, so that the system writing decisions cannot vouch for its own reviewers.
+- **Reviewer signature**: a `decision.reviewed` event MAY carry `attestation`. If present, `occurred_at` is REQUIRED. The signing input is
 
-  `"verdictlog.review/v1\n" || canonical(event)`
+  `M = "verdictlog.review/v1\n" || canonical(event)`
 
-  where `event` is the event exactly as stored (server defaults such as `spec`, `reasons`, `evidence` and `attrs` filled in) without the `attestation` field. The server MUST reject an event whose signature does not verify. A verifier SHOULD also check that `key` was enrolled for `actor.id` by an earlier `reviewer.enrolled` entry.
+  where `event` is the event exactly as stored (server defaults such as `spec`, `reasons`, `evidence` and `attrs` filled in) without the `attestation` field. The reference server's `POST /v1/streams/{name}/events/prepare` returns that event and its challenge without recording anything.
+  - `alg: "ed25519"`: `{key: 64-hex, sig: 128-hex}`. `sig` MUST be a valid Ed25519 signature by `key` over `M`.
+  - `alg: "webauthn"`: `{public_key, credential_id, authenticator_data, client_data_json, signature}`, all base64url, as returned by `navigator.credentials.get` (with `public_key` the enrolled SPKI). Following W3C WebAuthn Level 2 §7.2: `clientDataJSON.type` MUST be `webauthn.get`; `clientDataJSON.challenge` MUST equal base64url(SHA-256(`M`)); `crossOrigin` MUST NOT be true; the UP and UV flags MUST be set; `signature` MUST verify over `authenticator_data || SHA-256(client_data_json)` (ES256 DER-encoded ECDSA P-256, or EdDSA). Against the enrollment, SHA-256(`credential_id`) MUST equal `credential_id_sha256`, `authenticator_data[0:32]` MUST equal SHA-256(`rp_id`), and `clientDataJSON.origin` MUST equal `origin`. The signature counter is not checked (synced passkeys report 0).
+
+  The server MUST reject an event whose signature does not verify. A verifier MUST also check that the key (and for passkeys the credential, RP ID and origin) was enrolled for `actor.id` by an earlier `reviewer.enrolled` entry.
 
 ## 2. Entries
 
@@ -44,7 +51,7 @@ The server wraps each event in an entry:
  "prev_hash":"<entry_hash of seq 41, or 64 zeros>","key_id":"<16 hex>","event":{...}}
 ```
 
-- **Canonical bytes:** UTF-8 JSON, keys sorted by code point, no insignificant whitespace, no floating-point numbers. Without floats this is a strict subset of RFC 8785.
+- **Canonical bytes:** UTF-8 JSON, keys sorted, no insignificant whitespace, no floating-point numbers, no integers beyond ±(2^53−1). Event keys are ASCII tokens, so code-point and UTF-16 ordering agree, and the result is a strict subset of RFC 8785 (JCS).
 - `entry_hash = SHA-256(canonical bytes)`
 - `leaf_hash = SHA-256(0x00 || canonical bytes)`, as in RFC 6962
 - `signature = Ed25519(private key, entry_hash as 32 bytes)`
@@ -94,7 +101,11 @@ Verifiers SHOULD pin witness public keys and require a minimum number of distinc
 
 ## 6. Privacy
 
-Events MUST NOT contain personal data. Inputs are referenced by `HMAC-SHA256(secret, value)`, computed by the client with a secret that never leaves the client. This lets the client later prove which inputs were used, while the ledger operator can't recover or guess them.
+Events MUST NOT contain personal data. Inputs are referenced by `HMAC-SHA256(key, value)`, computed by the client with a secret that never leaves the client. This lets the client later prove which inputs were used, while the ledger operator can't recover or guess them.
+
+To keep fingerprints of different kinds of data unlinkable, clients SHOULD use a separate key per purpose: `key = HKDF-SHA256(secret, salt = none, info = "verdictlog/fingerprint/v1/" || purpose, length = 32)`, where `purpose` is 1-40 characters of `a-z 0-9 _ . -` (e.g. `member_id`, `clinical_notes`). The reference client's `Fingerprinter.digest(value, purpose)` does this; without a purpose it uses the secret directly, as in earlier versions.
+
+Pseudonymous fingerprints, timestamps and reviewer ids can still be sensitive in combination. Access to records SHOULD be limited to those who need it; witnesses receive only signed checkpoints, never records.
 
 ## 7. Profiles
 
@@ -113,7 +124,8 @@ Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_aut
 
 `us.prior_auth.v2` keeps the v1 outcomes, roles and checks (its short-review check counts clinical reviewers only) and adds, for each denial with a clinical review:
   - **unsigned_review**: no clinical review is signed by a key enrolled for that reviewer before the review
-  - **uncredentialed_reviewer**: no clinical reviewer's latest earlier credential check is `verified` and unexpired at review time
+  - **uncredentialed_reviewer**: no clinical reviewer's latest earlier `npi` check is `verified` and unexpired at review time
+  - **unlicensed_reviewer**: no clinical reviewer's latest earlier `state_license` check is `verified` and unexpired at review time; when the case's final or proposed decision has `attrs.jurisdiction`, the check MUST be for that state
   - **no_evidence_viewed**: no clinical reviewer recorded `review.evidence_viewed` for the case before their review
 
-Findings are signals to investigate, not legal conclusions.
+Findings are signals to investigate, not legal conclusions. In particular, a short review is a reason to look closer, not proof that the review was inadequate.

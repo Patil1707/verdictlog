@@ -85,3 +85,8 @@ pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 10
 .empty { color: var(--muted); text-align: center; padding: 28px; }
 .error { color: var(--bad); }
 .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 13px; color: var(--muted); }
+
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 12px 0 14px; }
+.form label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink2); font-weight: 600; }
+select { font: inherit; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 9px; background: #fff; }
+pre.json { white-space: pre-wrap; background: #f8fafc; border: 1px solid var(--line); border-radius: 9px; padding: 12px; font-size: 12px; max-height: 320px; overflow: auto; }
