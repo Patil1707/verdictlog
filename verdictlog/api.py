@@ -309,6 +309,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         yield
         if task:
             task.cancel()
+        engine.dispose()
 
     docs = {} if settings.expose_docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Verdictlog", version=__version__, lifespan=lifespan,

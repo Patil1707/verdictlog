@@ -21,6 +21,7 @@ Run:  VLW_TRUSTED_LOG_KEYS=<hex>[,<hex>...] python -m uvicorn verdictlog.witness
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -104,7 +105,13 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
     keys = KeyRing(keys_dir)
     trusted = {key_id_for(bytes.fromhex(k)): k for k in trusted_log_keys if k}
     lock = threading.Lock()
-    app = FastAPI(title="Verdictlog witness", version="1")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        yield
+        engine.dispose()
+
+    app = FastAPI(title="Verdictlog witness", version="1", lifespan=lifespan)
 
     def get_session():
         with SessionLocal() as s:
