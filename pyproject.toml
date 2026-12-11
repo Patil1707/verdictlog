@@ -12,13 +12,29 @@ authors = [{ name = "Piyush Patil" }]
 requires-python = ">=3.10"
 keywords = ["ai", "agents", "audit", "transparency-log", "merkle", "compliance", "provenance"]
 classifiers = [
-  "Programming Language :: Python :: 3",
-  "Topic :: Security :: Cryptography",
+  "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
+  "Intended Audience :: Healthcare Industry",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+  "Topic :: System :: Logging",
 ]
 # The client and verifier need only these:
 dependencies = ["cryptography>=42", "httpx>=0.27", "fastapi>=0.110", "uvicorn[standard]>=0.29",
                 "sqlalchemy>=2.0", "pydantic>=2.6", "alembic>=1.13"]
+
+[project.urls]
+Homepage = "https://github.com/Patil1707/verdictlog"
+Documentation = "https://github.com/Patil1707/verdictlog#readme"
+Specification = "https://github.com/Patil1707/verdictlog/blob/main/docs/SPEC.md"
+Issues = "https://github.com/Patil1707/verdictlog/issues"
+Changelog = "https://github.com/Patil1707/verdictlog/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 server = []                                   # kept so older install commands still work

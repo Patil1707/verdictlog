@@ -1,43 +1,47 @@
-.venv/
+# Python
 __pycache__/
-*.pyc
-.pytest_cache/
-data/
-.env
-verdictlog-demo/
-witness-data/
-*.egg-info/
+*.py[cod]
+*.so
+
+# Packaging
 build/
 dist/
+*.egg-info/
+.eggs/
+wheels/
 
-# Private business research, not for the public repo
-reports/
-research_notes/
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test and tool caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local settings and secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local data created by running Verdictlog (default database and signing keys live in data/)
+data/
 *.db
 *.db-wal
 *.db-shm
+verdictlog-demo/
+witness-data/
+verdictlog-verify.html
 
-# Earlier prototypes and sales demo: kept locally, not in the public repo
-/app/
-/proofdemo/
-/sdk/
-/scripts/
-.env.example
-requirements.txt
-requirements-dev.txt
-docs/OTHER_APPS.md
-tests/conftest.py
-tests/test_api.py
-tests/test_ledger.py
-tests/test_scoring.py
-tests/test_proofdemo.py
-
-# Old demo folder and any key files, never commit
-proofledger-demo/
-*.pem
-
-# Launch drafts, private
-launch/
-
-# Local manual-test data
-manual-test*/
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

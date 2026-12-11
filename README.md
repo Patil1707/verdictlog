@@ -386,6 +386,8 @@ Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres,
 
 ## Development
 
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short:
+
 ```bash
 pip install -e ".[dev]"
 pytest                                                   # SQLite

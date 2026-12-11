@@ -1,0 +1,40 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problem?** Don't file it here. Use "Report a vulnerability" on the Security tab instead.
+        **Never paste real patient data**, API keys or private signing keys.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. verdictlog demo
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Verdictlog version
+      placeholder: "0.1.0"
+  - type: input
+    id: env
+    attributes:
+      label: Python version, OS and database
+      placeholder: "Python 3.12, Windows 11, SQLite"
