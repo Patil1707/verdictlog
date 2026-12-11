@@ -34,6 +34,21 @@ VL_TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/postgres pytest
 5. Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
 6. Run `pytest` and open a pull request. GitHub runs the tests on Linux, Windows and macOS.
 
+## Checks on every pull request
+
+GitHub runs these automatically, and the test jobs must pass before a change can be merged into `main`:
+
+- the test suite on Linux (Python 3.10 to 3.13), Windows and macOS, and on Postgres;
+- a Docker build that must start and answer its health check;
+- a package build that is installed and runs the demo setup;
+- a dependency audit (`pip-audit`) and CodeQL code scanning.
+
+## Releasing (maintainer)
+
+1. Move the "Unreleased" notes in `CHANGELOG.md` under a new version heading, and set the same version in `pyproject.toml`.
+2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+3. The release workflow tests and builds it, creates the GitHub Release from the changelog, publishes the Docker image to `ghcr.io/patil1707/verdictlog`, and publishes to PyPI.
+
 ## Licensing of contributions
 
 Verdictlog is licensed under [Apache-2.0](LICENSE). By submitting a contribution you agree that it is licensed under the same terms (section 5 of the license), and that you have the right to submit it.

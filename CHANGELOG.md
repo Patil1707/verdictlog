@@ -21,6 +21,7 @@ First public version.
 - Prior-authorization compliance rules (`us.prior_auth.v1`, `v2`) and a compliance report.
 - Python client, LangChain callback and MCP proxy integrations.
 - Web console, Alembic migrations, SQLite and Postgres support, Docker image.
+- Release pipeline: each version is published as a GitHub Release, a Docker image at `ghcr.io/patil1707/verdictlog` (with SBOM and build provenance) and a PyPI package with trusted-publishing attestations.
 - Demo with 120 real California independent medical review cases (DMHC, CC BY) and synthetic reviews.
 
 ### Security

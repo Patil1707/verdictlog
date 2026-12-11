@@ -24,7 +24,7 @@ jobs:
             python: "3.12"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -50,7 +50,7 @@ jobs:
       VL_TEST_POSTGRES_URL: postgresql+psycopg://vl:vltest@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build sdist and wheel
@@ -91,3 +91,19 @@ jobs:
         run: |
           python -m pip install "$(ls dist/*.whl)"
           cd "$RUNNER_TEMP" && verdictlog demo --no-serve --no-browser --dir ./demo
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check Verdictlog's dependencies for known vulnerabilities
+        run: |
+          python -m venv /tmp/audit
+          /tmp/audit/bin/python -m pip install -q ".[postgres,langchain,mcp]"
+          /tmp/audit/bin/python -m pip freeze --exclude-editable | grep -v -i "^verdictlog" > /tmp/requirements-audit.txt
+          python -m pip install -q pip-audit
+          pip-audit -r /tmp/requirements-audit.txt --no-deps --disable-pip --progress-spinner off
