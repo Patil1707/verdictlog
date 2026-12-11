@@ -232,4 +232,6 @@ def test_console_is_served_and_demo_command_sets_up(tmp_path):
         key = service.create_api_key(s, org, ["records:read"]); s.commit()
     rep = c.get("/v1/streams/prior-auth/report", headers={"Authorization": f"Bearer {key}"}).json()["body"]["report"]
     f = {x["rule"]: x["count"] for x in rep["findings"]}
-    assert rep["verified"] and f["adverse_without_clinician"] == 2 and f["rubber_stamp"] == 3 and f["not_notified"] == 1
+    assert rep["profile"] == "us.prior_auth.v2" and rep["verified"] and f["adverse_without_clinician"] == 2
+    assert f["rubber_stamp"] == 2 and f["not_notified"] == 1 and f["unsigned_review"] == 1
+    assert f["uncredentialed_reviewer"] == 1 and f["no_evidence_viewed"] == 1 and rep["signed_reviews"] == 14

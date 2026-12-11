@@ -3,7 +3,9 @@
 A profile is chosen when a stream is created. Ingest validates events
 against it; the report runs its rules over the verified records.
 
-Built in: generic.v1 and us.prior_auth.v1 (the community baseline). More
+Built in: generic.v1, us.prior_auth.v1 (the community baseline) and
+us.prior_auth.v2 (v1 plus proof of clinical review: reviewer signatures,
+credential checks and evidence viewed). More
 profiles ("rule packs") can be installed as separate Python packages that
 declare an entry point in the `verdictlog.profiles` group; they are picked up
 automatically at start-up. See docs/RULE_PACKS.md.
@@ -17,7 +19,8 @@ from importlib.metadata import entry_points
 from typing import Callable, Iterable
 import logging
 
-from .schema import Event
+from .reviewers import verify_attestation
+from .schema import DECISION_TYPES, Event
 
 
 log = logging.getLogger("verdictlog.profiles")
@@ -46,7 +49,8 @@ class Profile:
     source: str = "verdictlog"       # the package that provided it
 
     def validate(self, ev: Event) -> None:
-        if self.outcomes is not None and ev.outcome is not None and ev.outcome not in self.outcomes:
+        if (self.outcomes is not None and ev.type in DECISION_TYPES and ev.outcome is not None
+                and ev.outcome not in self.outcomes):
             raise ValueError(f"outcome '{ev.outcome}' not allowed by profile {self.name}: {sorted(self.outcomes)}")
         if self.human_roles is not None and ev.actor.type == "human":
             if ev.actor.role not in self.human_roles:
@@ -54,19 +58,36 @@ class Profile:
                                  f"{sorted(self.human_roles)}")
 
 
+REVIEWER_EVENTS = ("reviewer.enrolled", "credential.verified")
+
+
 def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
-    """events: [{"seq", "received_at", "event"}] in seq order -> per-subject view."""
+    """events: [{"seq", "received_at", "event"}] in seq order -> per-subject view.
+
+    Reviewer enrolment and credential events describe people, not cases: they
+    go into a shared context (every subject view links to it as s["ctx"])."""
+    ctx: dict = {"keys": {}, "credentials": {}}
     subjects: OrderedDict[str, dict] = OrderedDict()
     for item in events:
         ev = item["event"]
-        s = subjects.setdefault(ev["subject"], {"subject": ev["subject"], "events": [], "proposed": None,
-                                                "reviews": [], "final": None, "notified": False})
-        s["events"].append(item)
         t = ev["type"]
+        if t == "reviewer.enrolled":
+            ctx["keys"].setdefault(ev["subject"], []).append((item["seq"], ev["attrs"]["public_key"]))
+            continue
+        if t == "credential.verified":
+            ctx["credentials"].setdefault(ev["subject"], []).append((item["seq"], ev))
+            continue
+        s = subjects.setdefault(ev["subject"], {"subject": ev["subject"], "events": [], "proposed": None,
+                                                "reviews": [], "review_items": [], "views": [],
+                                                "final": None, "notified": False, "ctx": ctx})
+        s["events"].append(item)
         if t == "decision.proposed" and ev["actor"]["type"] == "ai":
             s["proposed"] = ev
         elif t == "decision.reviewed":
             s["reviews"].append(ev)
+            s["review_items"].append(item)
+        elif t == "review.evidence_viewed":
+            s["views"].append(item)
         elif t == "decision.finalized":
             s["final"] = ev
         elif t == "decision.notified":
@@ -104,6 +125,67 @@ def _not_notified(s):
     return s["final"] is not None and not s["notified"]
 
 
+# ---------- proof of clinical review (v2) ----------
+def _parse_ts(value: str | None):
+    if not value:
+        return None
+    from datetime import datetime
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _clinical_review_items(s):
+    return [it for it in s["review_items"] if it["event"]["actor"].get("role") in PA_CLINICAL]
+
+
+def _signed_by_enrolled_key(item, ctx) -> bool:
+    ev = item["event"]
+    att = ev.get("attestation")
+    if not att or not verify_attestation(ev):
+        return False
+    return any(seq < item["seq"] and key == att["key"] for seq, key in ctx["keys"].get(ev["actor"]["id"], []))
+
+
+def _credentialed_at_review(item, ctx) -> bool:
+    ev = item["event"]
+    checks = [c for seq, c in ctx["credentials"].get(ev["actor"]["id"], []) if seq < item["seq"]]
+    if not checks or checks[-1]["outcome"] != "verified":
+        return False
+    expires = _parse_ts(checks[-1].get("attrs", {}).get("expires_at"))
+    when = _parse_ts(ev.get("occurred_at") or item.get("received_at"))
+    return expires is None or when is None or when <= expires
+
+
+def _viewed_evidence_first(item, s) -> bool:
+    who = item["event"]["actor"]["id"]
+    return any(v["seq"] < item["seq"] and v["event"]["actor"]["id"] == who for v in s["views"])
+
+
+def _short_clinical_review(s):
+    if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] in ("deny", "partial")):
+        return False
+    return any(it["event"]["outcome"] == s["proposed"]["outcome"] and it["event"].get("duration_ms") is not None
+               and it["event"]["duration_ms"] < RUBBER_STAMP_MS for it in _clinical_review_items(s))
+
+
+def _adverse_clinical(s):
+    return _clinical_review_items(s) if is_adverse(s) else []
+
+
+def _unsigned_review(s):
+    items = _adverse_clinical(s)
+    return bool(items) and not any(_signed_by_enrolled_key(it, s["ctx"]) for it in items)
+
+
+def _uncredentialed_reviewer(s):
+    items = _adverse_clinical(s)
+    return bool(items) and not any(_credentialed_at_review(it, s["ctx"]) for it in items)
+
+
+def _no_evidence_viewed(s):
+    items = _adverse_clinical(s)
+    return bool(items) and not any(_viewed_evidence_first(it, s) for it in items)
+
+
 PRIOR_AUTH = Profile(
     name="us.prior_auth.v1",
     description=("Community baseline for US health plan prior authorization with AI assistance: four starter "
@@ -118,9 +200,36 @@ PRIOR_AUTH = Profile(
     ],
 )
 
+PRIOR_AUTH_V2 = Profile(
+    name="us.prior_auth.v2",
+    description=("Community baseline v2: the v1 checks plus proof of clinical review. Each denial's clinical "
+                 "review should be signed with the reviewer's own enrolled key, made by a reviewer whose "
+                 "credential check was current, and preceded by the reviewer opening the case evidence. "
+                 "Findings are signals to investigate, not legal conclusions; not legal advice."),
+    outcomes=PRIOR_AUTH.outcomes,
+    human_roles=PRIOR_AUTH.human_roles,
+    version="2",
+    rules=[
+        PRIOR_AUTH.rules[0], PRIOR_AUTH.rules[1],
+        Rule("rubber_stamp", "Short review: clinician agreed with an AI denial in under 60 seconds", "medium",
+             _short_clinical_review, description="A short review is a signal to look closer, not proof the review "
+                                        "was inadequate."),
+        PRIOR_AUTH.rules[3],
+        Rule("unsigned_review", "Denial's clinical review not signed by the reviewer's enrolled key", "high",
+             _unsigned_review, description="Without the reviewer's own signature the record shows the system "
+                                           "said a clinician decided, not that the clinician did."),
+        Rule("uncredentialed_reviewer", "Reviewer had no current credential check at the time of review",
+             "high", _uncredentialed_reviewer, description="Latest credential check before the review is "
+                                                           "missing, failed or expired."),
+        Rule("no_evidence_viewed", "Reviewer opened no case evidence before deciding", "medium",
+             _no_evidence_viewed, description="No review.evidence_viewed event by the reviewer for this "
+                                              "case before their review."),
+    ],
+)
+
 GENERIC = Profile(name="generic.v1", description="Any AI-assisted decision; no industry rules")
 
-BUILTIN = (GENERIC, PRIOR_AUTH)
+BUILTIN = (GENERIC, PRIOR_AUTH, PRIOR_AUTH_V2)
 PROFILES: dict[str, Profile] = {p.name: p for p in BUILTIN}
 
 
@@ -157,7 +266,8 @@ def load_plugins(eps=None) -> list[str]:
 def describe(profile: Profile) -> dict:
     return {"name": profile.name, "description": profile.description, "version": profile.version,
             "tier": profile.tier, "source": profile.source,
-            "rules": [{"key": r.key, "title": r.title, "severity": r.severity, "reference": r.reference}
+            "rules": [{"key": r.key, "title": r.title, "severity": r.severity, "reference": r.reference,
+                       "description": r.description}
                       for r in profile.rules]}
 
 
@@ -165,6 +275,8 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
     subjects = group_subjects(events)
     finals = [s for s in subjects.values() if s["final"]]
     adverse = [s for s in finals if is_adverse(s)]
+    signed = sum(1 for s in subjects.values() for it in s["review_items"]
+                 if _signed_by_enrolled_key(it, s["ctx"]))
     review_ms = [r["duration_ms"] for s in subjects.values() for r in s["reviews"] if r.get("duration_ms") is not None]
     overrides = sum(1 for s in subjects.values() if s["proposed"] and s["reviews"]
                     and s["reviews"][-1]["outcome"] != s["proposed"]["outcome"])
@@ -174,7 +286,7 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
     for rule in profile.rules:
         hits = [s["subject"] for s in subjects.values() if rule.check(s)]
         findings.append({"rule": rule.key, "title": rule.title, "severity": rule.severity,
-                         "reference": rule.reference, "count": len(hits), "subjects": hits[:200]})
+                         "reference": rule.reference, "description": rule.description, "count": len(hits), "subjects": hits[:200]})
     return {
         "profile": profile.name, "profile_version": profile.version, "profile_tier": profile.tier,
         "profile_source": profile.source, "subjects": len(subjects), "finalized": len(finals),
@@ -184,6 +296,9 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
         "human_overrides_of_ai": overrides,
         "median_review_ms": int(median(review_ms)) if review_ms else None,
         "model_versions": dict(versions),
+        "reviews": sum(len(s["reviews"]) for s in subjects.values()),
+        "signed_reviews": signed,
+        "enrolled_reviewers": len(next(iter(subjects.values()))["ctx"]["keys"]) if subjects else 0,
         "findings": findings,
     }
 

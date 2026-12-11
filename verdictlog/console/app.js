@@ -94,6 +94,28 @@ async function verifyInclusion(index, size, leaf, proof, root) {
   return sn === 0 && eq(r, root);
 }
 
+// A reviewer's own signature over a review event (see verdictlog/reviewers.py).
+async function checkReviewSig(ev) {
+  const att = ev.attestation;
+  if (!att) return undefined;
+  const body = Object.fromEntries(Object.entries(ev).filter(([k]) => k !== "attestation"));
+  const msg = enc.encode("verdictlog.review/v1\n" + canonical(body));
+  return att.alg === "ed25519" ? await edVerify(att.key, msg, att.sig) : false;
+}
+
+// Walk the records in order: a review signature only counts if its key was enrolled for that reviewer earlier.
+async function reviewSigStatus(recs) {
+  const enrolled = {}, status = {};
+  for (const r of recs) {
+    const e = r.entry.event;
+    if (e.type === "reviewer.enrolled") { (enrolled[e.subject] ||= new Set()).add(e.attrs?.public_key); continue; }
+    if (!e.attestation) continue;
+    const ok = await checkReviewSig(e);
+    status[r.entry.seq] = ok === null ? null : ok === true && !!enrolled[e.actor.id]?.has(e.attestation.key);
+  }
+  return status;
+}
+
 let ed25519Supported = null;
 async function edVerify(pubHex, msg, sigHex) {
   try {
@@ -180,6 +202,7 @@ async function viewOverview(name) {
     <div class="tile"><div class="v">${r.adverse}</div><div class="l">denials / partial (${r.adverse_ai_involved} AI-involved)</div></div>
     <div class="tile"><div class="v">${r.human_overrides_of_ai}</div><div class="l">humans overrode the AI</div></div>
     <div class="tile"><div class="v">${mins(r.median_review_ms)}</div><div class="l">median human review</div></div>
+    ${r.reviews ? `<div class="tile"><div class="v">${r.signed_reviews} / ${r.reviews}</div><div class="l">reviews signed by the reviewer</div></div>` : ""}
   </div>
   <div class="two">
     <div class="card">
@@ -255,6 +278,16 @@ async function viewSubject(name, subject) {
   state.records[name] = recs;
   const events = recs.filter((r) => r.entry.event.subject === subject);
   const flags = rep.body.report.findings.filter((f) => f.subjects.includes(subject));
+  const sigs = await reviewSigStatus(recs);
+  const label = (t) => ({ "review.evidence_viewed": "opened evidence" }[t] || t.replace("decision.", ""));
+  const sigText = (r) => {
+    const e = r.entry.event;
+    if (e.type !== "decision.reviewed") return "";
+    const st = sigs[r.entry.seq];
+    if (st === undefined) return ` · <span class="pill bad">not signed by reviewer</span>`;
+    if (st === null) return ` · <span class="pill">signed (this browser can't check)</span>`;
+    return st ? ` · <span class="pill good">signed by reviewer ✓</span>` : ` · <span class="pill bad">reviewer signature invalid or key not enrolled</span>`;
+  };
   $app.innerHTML = `
   <h1>Case ${esc(subject)}</h1>
   <p class="sub">${events.length} records · ${flags.length ? flags.map((f) => `${sevPill(f.severity)} ${esc(f.title)}`).join(" &nbsp;") : `<span class="pill good">no findings</span>`}</p>
@@ -262,8 +295,9 @@ async function viewSubject(name, subject) {
   <ul class="timeline">${events.map((r) => { const e = r.entry.event; return `<li>
     <span class="dot ${esc(e.actor.type)}"></span>
     <div class="when">#${r.entry.seq} · ${fmtTime(r.entry.received_at)}</div>
-    <div><strong>${esc(e.type.replace("decision.", ""))}</strong> ${outcomePill(e.outcome)} by ${actorText(e.actor)}
-      ${e.duration_ms != null ? ` · reviewed for ${mins(e.duration_ms)}` : ""}${e.confidence ? ` · confidence ${esc(e.confidence)}` : ""}</div>
+    <div><strong>${esc(label(e.type))}</strong> ${e.type === "review.evidence_viewed" ? "" : outcomePill(e.outcome)} by ${actorText(e.actor)}
+      ${e.type === "review.evidence_viewed" ? ` · ${Object.keys(e.evidence || {}).map(esc).join(", ")}${e.duration_ms != null ? ` for ${mins(e.duration_ms)}` : ""}`
+        : e.duration_ms != null ? ` · reviewed for ${mins(e.duration_ms)}` : ""}${e.confidence ? ` · confidence ${esc(e.confidence)}` : ""}${sigText(r)}</div>
     ${e.policy ? `<div class="hint">Policy ${esc(e.policy.id)} v${esc(e.policy.version)}${e.reasons?.length ? " · " + e.reasons.map(esc).join(", ") : ""}</div>` : ""}
     <div class="hint"><a href="#/s/${n}/r/${r.entry.seq}">record</a> · <span class="mono">${short(r.entry_hash, 20)}</span></div></li>`; }).join("")}</ul></div>`;
 }
@@ -355,6 +389,12 @@ async function viewVerify(name) {
       if (bad) { line(false, `<strong>Tampering detected.</strong> ${esc(bad)}`); stat.textContent = "failed"; return; }
       line(true, `All ${recs.length} records: content hashes and chain links intact`);
       line(sigUnchecked ? null : true, sigUnchecked ? "This browser can't check Ed25519 signatures; use the command-line verifier" : `All ${recs.length} signatures valid`);
+      const rs = Object.values(await reviewSigStatus(recs));
+      if (rs.length) {
+        const badSigs = rs.filter((x) => x === false).length, unchecked = rs.filter((x) => x === null).length;
+        line(badSigs ? false : unchecked ? null : true, badSigs ? `${badSigs} reviewer signature(s) invalid or from a key not enrolled for that reviewer`
+          : unchecked ? "Reviewer signatures present; this browser can't check Ed25519" : `All ${rs.length} reviewer signatures valid, each from that reviewer's enrolled key`);
+      }
       let cp = null;
       try { cp = await api(`/v1/streams/${n}/checkpoints/latest`); } catch { /* none yet */ }
       if (!cp) { line(null, "No checkpoint yet"); stat.textContent = "done"; return; }

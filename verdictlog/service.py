@@ -26,6 +26,7 @@ from .canonical import canonical_bytes, sha256_hex
 from .keys import KeyRing
 from .models import ApiKey, Checkpoint, Cosignature, Org, Record, Stream
 from .profiles import PROFILES
+from .reviewers import verify_attestation
 from .schema import Event
 
 GENESIS = "0" * 64
@@ -120,6 +121,8 @@ def get_stream(s: Session, org: Org, name: str, lock: bool = False) -> Stream:
 def validate_event(stream: Stream, raw: dict) -> Event:
     ev = Event.model_validate(raw)
     PROFILES[stream.profile].validate(ev)
+    if ev.attestation is not None and not verify_attestation(ev.payload()):
+        raise ValueError("reviewer signature does not verify for this event")
     return ev
 
 

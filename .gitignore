@@ -40,4 +40,4 @@ proofledger-demo/
 launch/
 
 # Local manual-test data
-manual-test/
+manual-test*/

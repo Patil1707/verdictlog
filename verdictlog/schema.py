@@ -9,10 +9,12 @@ reference, and anything sensitive goes in `evidence` as a keyed fingerprint
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Ref = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:/@-]+$")]
 Short = Annotated[str, Field(min_length=1, max_length=80)]
@@ -21,7 +23,10 @@ Decimal01 = Annotated[str, Field(pattern=r"^(0(\.\d{1,6})?|1(\.0{1,6})?)$")]
 Timestamp = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")]
 
 EVENT_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified",
-               "action.requested", "action.executed")
+               "action.requested", "action.executed",
+               "review.evidence_viewed", "reviewer.enrolled", "credential.verified")
+DECISION_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified")
+CREDENTIAL_OUTCOMES = ("verified", "failed")
 
 
 class Actor(BaseModel):
@@ -37,6 +42,14 @@ class Actor(BaseModel):
         if self.type == "ai" and not (self.model and self.model_version):
             raise ValueError("ai actors must name model and model_version")
         return self
+
+
+class Attestation(BaseModel):
+    """A reviewer's own signature over the event (see reviewers.py for the signing input)."""
+    model_config = ConfigDict(extra="forbid")
+    alg: Literal["ed25519"] = "ed25519"
+    key: Hex64
+    sig: Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
 
 
 class PolicyRef(BaseModel):
@@ -59,13 +72,34 @@ class Event(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0, le=7 * 24 * 3600 * 1000)
     occurred_at: Timestamp | None = None
     attrs: dict[Token, Annotated[str, Field(max_length=200)]] = Field(default_factory=dict, max_length=30)
+    attestation: Attestation | None = None
 
     @model_validator(mode="after")
     def _shape(self):
-        if self.type in ("decision.proposed", "decision.reviewed", "decision.finalized") and not self.outcome:
-            raise ValueError(f"{self.type} needs an outcome")
-        if self.type == "decision.reviewed" and self.actor.type != "human":
-            raise ValueError("decision.reviewed must be by a human actor")
+        t = self.type
+        if t in ("decision.proposed", "decision.reviewed", "decision.finalized") and not self.outcome:
+            raise ValueError(f"{t} needs an outcome")
+        if t in ("decision.reviewed", "review.evidence_viewed") and self.actor.type != "human":
+            raise ValueError(f"{t} must be by a human actor")
+        if t == "review.evidence_viewed" and not self.evidence:
+            raise ValueError("review.evidence_viewed needs at least one evidence fingerprint")
+        if t == "reviewer.enrolled":
+            if not _HEX64.match(self.attrs.get("public_key", "")):
+                raise ValueError("reviewer.enrolled needs attrs.public_key (64 hex chars, Ed25519)")
+            if not self.attrs.get("role"):
+                raise ValueError("reviewer.enrolled needs attrs.role")
+        if t == "credential.verified":
+            if self.outcome not in CREDENTIAL_OUTCOMES:
+                raise ValueError(f"credential.verified outcome must be one of {list(CREDENTIAL_OUTCOMES)}")
+            if not self.attrs.get("source"):
+                raise ValueError("credential.verified needs attrs.source (e.g. nppes)")
+        if t in ("reviewer.enrolled", "credential.verified") and self.actor.type == "ai":
+            raise ValueError(f"{t} can't be recorded by an AI actor")
+        if self.attestation is not None:
+            if t != "decision.reviewed":
+                raise ValueError("only decision.reviewed events carry a reviewer signature")
+            if not self.occurred_at:
+                raise ValueError("a signed review needs occurred_at")
         return self
 
     def payload(self) -> dict:

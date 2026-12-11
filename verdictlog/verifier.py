@@ -6,6 +6,8 @@ Checks, using only public keys you pin:
     the records (RFC 6962 hashing)
   * inclusion proofs (one record is in a signed checkpoint)
   * consistency proofs (a later checkpoint extends an earlier one, append-only)
+  * reviewer signatures: every signed decision.reviewed verifies against the
+    key in it, and that key was enrolled for that reviewer earlier in the log
 
 CLI:
     verdictlog verify --base http://host:8030 --stream prior-auth --api-key vl_... [--keys keys.json]
@@ -121,6 +123,31 @@ def check_records(records: list[dict], keys: dict[str, str]) -> tuple[bool, int,
     return True, len(records), None
 
 
+REVIEW_DOMAIN = b"verdictlog.review/v1\n"
+
+
+def check_review_signatures(records: list[dict]) -> tuple[bool, int, str | None]:
+    """Check reviewer signatures on their own. Returns (ok, signed_reviews, error)."""
+    enrolled: dict[str, set[str]] = {}
+    signed = 0
+    for item in records:
+        e = item["entry"]
+        ev = e.get("event", {})
+        if ev.get("type") == "reviewer.enrolled":
+            enrolled.setdefault(ev.get("subject"), set()).add(ev.get("attrs", {}).get("public_key"))
+            continue
+        att = ev.get("attestation")
+        if not att:
+            continue
+        body = {k: v for k, v in ev.items() if k != "attestation"}
+        if att.get("alg") != "ed25519" or not _sig_ok(att.get("key"), REVIEW_DOMAIN + canonical(body), att.get("sig", "")):
+            return False, signed, f"record {e.get('seq')}: reviewer signature invalid"
+        if att.get("key") not in enrolled.get(ev.get("actor", {}).get("id"), set()):
+            return False, signed, f"record {e.get('seq')}: reviewer key was not enrolled for {ev['actor']['id']} before this review"
+        signed += 1
+    return True, signed, None
+
+
 def check_checkpoint(cp: dict, keys: dict[str, str]) -> bool:
     body = cp["body"]
     return body.get("key_id") == cp["key_id"] and _sig_ok(
@@ -195,6 +222,11 @@ def main(argv=None) -> int:
         print(f"FAILED after {n} good records: {err}")
         return 1
     print(f"OK: {n} records: hashes, chain and signatures verified")
+    rok, n_signed, rerr = check_review_signatures(records)
+    if not rok:
+        print(f"FAILED: {rerr}")
+        return 1
+    print(f"OK: {n_signed} reviewer signature(s) verified against enrolled reviewer keys")
     r = httpx.get(f"{a.base}/v1/streams/{a.stream}/checkpoints/latest", headers=h, timeout=20)
     if r.status_code == 200:
         cp = r.json()

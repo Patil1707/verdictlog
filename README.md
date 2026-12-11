@@ -133,7 +133,7 @@ Open http://localhost:8030. The compose file is for trials: its witness trusts t
 
 ```bash
 verdictlog create-org acme "Acme Health"
-verdictlog create-stream acme prior-auth --profile us.prior_auth.v1
+verdictlog create-stream acme prior-auth --profile us.prior_auth.v2
 verdictlog create-key acme --scopes events:write records:read checkpoints:write
 verdictlog serve --port 8030
 ```
@@ -175,7 +175,43 @@ The witness:
 
 Use it for testing, demos and self-hosting. It isn't mapped to a specific state law and isn't legal advice.
 
+`us.prior_auth.v2` keeps those checks (the short-review check now counts clinicians only, and is a signal to look closer, not a verdict) and adds **proof of clinical review**: see the next section.
+
 Rule packs that track individual state and federal requirements as they change, such as California SB 1120, are maintained separately and plug in as installable packages. See [docs/RULE_PACKS.md](docs/RULE_PACKS.md) to write your own, and run `verdictlog profiles` to list what's installed.
+
+## Proof of clinical review
+
+Laws such as California SB 1120 say only a licensed physician or other qualified licensed professional may deny care for medical necessity. A database row saying "a clinician reviewed it" is the system's claim. Verdictlog records three things that make it evidence:
+
+| Question | How it's recorded |
+|---|---|
+| Did *that* clinician make the decision? | The reviewer signs the `decision.reviewed` event with **their own key**, held on their device. The ledger rejects a bad signature on arrival; the verifier and the browser check it again. Keys are tied to a reviewer by a `reviewer.enrolled` event. |
+| Were they licensed? | `credential.verified` records a lookup in the public **NPI registry** (NPPES): active NPI, individual provider, licence listed for the state. The registry response is fingerprinted. |
+| Did they look at the case? | `review.evidence_viewed` records what the reviewer opened (as fingerprints, never the content) and for how long, before deciding. |
+
+```bash
+verdictlog reviewer keygen --out ph-101.key            # on the reviewer's device; prints the public key
+verdictlog reviewer enroll --stream prior-auth --reviewer-id ph-101 --role physician --public-key <hex>
+verdictlog reviewer verify-npi --stream prior-auth --reviewer-id ph-101 --npi 1234567893 --license-state CA
+```
+
+```python
+from verdictlog.reviewers import ReviewerKey, evidence_viewed_event
+
+key = ReviewerKey.from_private_hex(stored_on_device)
+vl.log("prior-auth", evidence_viewed_event("case-8812", "ph-101", "physician",
+                                           {"clinical_notes": fp.digest(notes)}, duration_ms=240_000))
+vl.log("prior-auth", key.sign({"type": "decision.reviewed", "subject": "case-8812", "outcome": "deny",
+                               "duration_ms": 410_000, "occurred_at": "2026-12-11T15:04:05Z",
+                               "actor": {"type": "human", "id": "ph-101", "role": "physician"}}))
+```
+
+`us.prior_auth.v2` flags a denial when its clinical review is **unsigned** (or signed by a key not enrolled for that reviewer), the reviewer had **no current credential check**, or the reviewer **opened no evidence** first.
+
+Limits, stated plainly:
+- The NPI registry confirms an active NPI and a listed licence. It isn't primary-source licence verification; record a state-board or credentials-verification-service check through the same event when you need one.
+- Today the reviewer key is an Ed25519 key the reviewer's app holds. Passkeys (Face ID, Touch ID, security keys via WebAuthn) are on the roadmap.
+- Evidence-viewed records show what the reviewer's software reported opening. They're as good as the integration that sends them.
 
 ## Security
 
@@ -196,7 +232,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 | Log | RFC 6962 / 9162 Merkle tree with signed checkpoints, inclusion proofs and consistency proofs (the Certificate Transparency design) |
 | Witnessing | Cosigning witnesses in the transparency-log model (as in Sigsum and C2SP tlog-witness) |
 | Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side |
-| Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`) |
+| Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`, `us.prior_auth.v2`) |
 | Rule packs | Installable plug-ins with versions and legal references ([docs/RULE_PACKS.md](docs/RULE_PACKS.md)) |
 
 Read the full [specification](docs/SPEC.md).
@@ -225,6 +261,8 @@ Coming next:
 - Certified timestamps as a second kind of outside witness (RFC 3161)
 - Signing keys held in secure cloud hardware (KMS/HSM)
 - Faster proofs for very large logs (stored Merkle nodes)
+- Passkey reviewer signatures (WebAuthn: Face ID, Touch ID, security keys)
+- Primary-source licence checks (state boards, credentials-verification services)
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

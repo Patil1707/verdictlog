@@ -9,7 +9,7 @@ An event describes one step of an AI-assisted decision.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `spec` | `"verdictlog.event/v1"` | added by the server | |
-| `type` | `decision.proposed` / `decision.reviewed` / `decision.finalized` / `decision.notified` / `action.requested` / `action.executed` | yes | `action.requested` is logged before a tool runs, `action.executed` after |
+| `type` | `decision.proposed` / `decision.reviewed` / `decision.finalized` / `decision.notified` / `action.requested` / `action.executed` / `review.evidence_viewed` / `reviewer.enrolled` / `credential.verified` | yes | `action.requested` is logged before a tool runs, `action.executed` after. The last three are described in 1.1 |
 | `subject` | string, `[A-Za-z0-9._:/@-]{1,128}` | yes | Pseudonymous case reference. MUST NOT contain personal data. |
 | `actor` | `{type: ai\|human\|system, id, role?, model?, model_version?}` | yes | `ai` actors MUST include `model` and `model_version`. |
 | `outcome` | token | for proposed, reviewed and finalized | The profile restricts the allowed values. |
@@ -20,8 +20,20 @@ An event describes one step of an AI-assisted decision.
 | `duration_ms` | integer | no | For reviews: time spent. |
 | `occurred_at` | RFC 3339 string | no | Client clock, for information only. |
 | `attrs` | map token → string (max 30) | no | Extension point. |
+| `attestation` | `{alg: "ed25519", key: 64-hex, sig: 128-hex}` | no | A reviewer's own signature; only on `decision.reviewed` (see 1.1). |
 
 Unknown fields are rejected. A `decision.reviewed` event MUST have a human actor.
+
+### 1.1 Proof of clinical review
+
+- **`reviewer.enrolled`**: `subject` is the reviewer's id. `attrs.public_key` (64-hex Ed25519) and `attrs.role` are REQUIRED; `attrs.npi` is OPTIONAL. Ties a signing key to a reviewer from that point in the log on. MUST NOT be recorded by an AI actor.
+- **`credential.verified`**: `subject` is the reviewer's id. `outcome` is `verified` or `failed`; `attrs.source` is REQUIRED (e.g. `nppes`). RECOMMENDED attrs: `npi`, `checked_at`, `expires_at`, `npi_status`, `taxonomy`, `license_state`. `evidence.registry_response` SHOULD be the SHA-256 of the exact registry response. `reasons` lists why a check failed.
+- **`review.evidence_viewed`**: a human actor and at least one `evidence` fingerprint (what was opened, never the content); `duration_ms` OPTIONAL.
+- **Reviewer signature**: a `decision.reviewed` event MAY carry `attestation`. If present, `occurred_at` is REQUIRED, and `sig` MUST be a valid Ed25519 signature by `key` over
+
+  `"verdictlog.review/v1\n" || canonical(event)`
+
+  where `event` is the event exactly as stored (server defaults such as `spec`, `reasons`, `evidence` and `attrs` filled in) without the `attestation` field. The server MUST reject an event whose signature does not verify. A verifier SHOULD also check that `key` was enrolled for `actor.id` by an earlier `reviewer.enrolled` entry.
 
 ## 2. Entries
 
@@ -88,7 +100,7 @@ Events MUST NOT contain personal data. Inputs are referenced by `HMAC-SHA256(sec
 
 A profile restricts allowed values and defines compliance rules evaluated over verified entries. Each profile has a name, a version and a tier; each rule has a key, a title, a severity and optionally a `reference` to the law or policy it maps to. Reports include the profile version and each finding's reference.
 
-Built-in profiles: `generic.v1` (no rules) and `us.prior_auth.v1`. Further profiles ("rule packs") are separate packages loaded at start-up; see [RULE_PACKS.md](RULE_PACKS.md).
+Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_auth.v2`. Profile outcome lists apply to `decision.*` events only. Further profiles ("rule packs") are separate packages loaded at start-up; see [RULE_PACKS.md](RULE_PACKS.md).
 
 `us.prior_auth.v1` is the **community baseline**: four starter checks for testing, demos and self-hosting. It is not mapped to a specific state law and is not legal advice. Production rule packs that track individual state and federal requirements as they change are maintained separately.
 - **Outcomes:** approve, deny, partial, pend.
@@ -98,3 +110,10 @@ Built-in profiles: `generic.v1` (no rules) and `us.prior_auth.v1`. Further profi
   - denial reviewed by a non-clinician
   - clinician agreed with an AI denial in under 60 seconds
   - decision finalized but member not notified
+
+`us.prior_auth.v2` keeps the v1 outcomes, roles and checks (its short-review check counts clinical reviewers only) and adds, for each denial with a clinical review:
+  - **unsigned_review**: no clinical review is signed by a key enrolled for that reviewer before the review
+  - **uncredentialed_reviewer**: no clinical reviewer's latest earlier credential check is `verified` and unexpired at review time
+  - **no_evidence_viewed**: no clinical reviewer recorded `review.evidence_viewed` for the case before their review
+
+Findings are signals to investigate, not legal conclusions.
