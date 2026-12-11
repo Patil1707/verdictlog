@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from importlib.metadata import entry_points
 from typing import Callable, Iterable
@@ -66,10 +67,12 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
 
     Reviewer enrolment and credential events describe people, not cases: they
     go into a shared context (every subject view links to it as s["ctx"])."""
-    ctx: dict = {"keys": {}, "credentials": {}}
+    ctx: dict = {"keys": {}, "credentials": {}, "org": None, "stream": None}
     subjects: OrderedDict[str, dict] = OrderedDict()
     for item in events:
         ev = item["event"]
+        ctx["org"] = ctx["org"] or item.get("org")
+        ctx["stream"] = ctx["stream"] or item.get("stream")
         t = ev["type"]
         if t == "reviewer.enrolled":
             ctx["keys"].setdefault(ev["subject"], []).append((item["seq"], ev["attrs"]))
@@ -98,6 +101,7 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
 # ---------- US prior authorization ----------
 PA_CLINICAL = {"physician", "nurse", "pharmacist", "psychologist", "dentist"}
 RUBBER_STAMP_MS = 60_000
+LATE_RECORD = timedelta(hours=48)   # an event recorded this long after it says it happened is flagged
 
 
 def is_adverse(s):
@@ -127,10 +131,15 @@ def _not_notified(s):
 
 # ---------- proof of clinical review (v2) ----------
 def _parse_ts(value: str | None):
-    if not value:
+    """A timestamp as an aware datetime, or None if missing or unreadable (never raises: one bad
+    value must not take the whole report down)."""
+    if not value or not isinstance(value, str):
         return None
-    from datetime import datetime
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _clinical_review_items(s):
@@ -145,7 +154,10 @@ def _signed_by_enrolled_key(item, ctx) -> bool:
     if not att:
         return False
     key = attestation_key(att)
-    return any(seq < item["seq"] and enrollment_key(attrs) == key and verify_attestation(ev, attrs)
+    org, stream = ctx.get("org"), ctx.get("stream")
+    if not org or not stream:
+        return False
+    return any(seq < item["seq"] and enrollment_key(attrs) == key and verify_attestation(ev, org, stream, attrs)
                for seq, attrs in ctx["keys"].get(ev["actor"]["id"], []))
 
 
@@ -157,7 +169,10 @@ def _current_check(item, ctx, kind: str, state: str | None = None) -> bool:
               and (state is None or c.get("attrs", {}).get("license_state") == state)]
     if not checks or checks[-1]["outcome"] != "verified":
         return False
-    expires = _parse_ts(checks[-1].get("attrs", {}).get("expires_at"))
+    raw_expiry = checks[-1].get("attrs", {}).get("expires_at")
+    expires = _parse_ts(raw_expiry)
+    if raw_expiry and expires is None:      # an expiry we can't read is not a current check
+        return False
     when = _parse_ts(ev.get("occurred_at") or item.get("received_at"))
     return expires is None or when is None or when <= expires
 
@@ -186,7 +201,35 @@ def _short_clinical_review(s):
 
 
 def _adverse_clinical(s):
-    return _clinical_review_items(s) if is_adverse(s) else []
+    """Clinical reviews that agree with the final adverse decision. A clinician's review only
+    supports a denial if it is a denial: a signed "approve" must not cover a "deny"."""
+    if not is_adverse(s):
+        return []
+    return [it for it in _clinical_review_items(s) if it["event"]["outcome"] == s["final"]["outcome"]]
+
+
+def _denied_without_agreeing_clinician(s):
+    return is_adverse(s) and (s["final"]["actor"]["type"] != "human" or not _adverse_clinical(s))
+
+
+def _final_contradicts_clinician(s):
+    items = _clinical_review_items(s) if is_adverse(s) else []
+    return bool(items) and items[-1]["event"]["outcome"] != s["final"]["outcome"]
+
+
+def _review_time_missing(s):
+    if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] == s["final"]["outcome"]):
+        return False
+    items = _adverse_clinical(s)
+    return bool(items) and all(it["event"].get("duration_ms") is None for it in items)
+
+
+def _late_record(s):
+    for it in s["events"]:
+        happened, received = _parse_ts(it["event"].get("occurred_at")), _parse_ts(it.get("received_at"))
+        if happened and received and received - happened > LATE_RECORD:
+            return True
+    return False
 
 
 def _unsigned_review(s):
@@ -235,10 +278,18 @@ PRIOR_AUTH_V2 = Profile(
     human_roles=PRIOR_AUTH.human_roles,
     version="2",
     rules=[
-        PRIOR_AUTH.rules[0], PRIOR_AUTH.rules[1],
+        Rule("adverse_without_clinician", "Denial not decided by a licensed clinician", "high",
+             _denied_without_agreeing_clinician, description="No clinician's review agrees with the final denial, "
+                                                             "or the final decision was not made by a person."),
+        PRIOR_AUTH.rules[1],
+        Rule("final_contradicts_clinician", "Denial finalized against the clinician's last review", "high",
+             _final_contradicts_clinician, description="The latest clinical review said something other than "
+                                                       "the final decision (for example the clinician approved)."),
         Rule("rubber_stamp", "Short review: clinician agreed with an AI denial in under 60 seconds", "medium",
              _short_clinical_review, description="A short review is a signal to look closer, not proof the review "
                                         "was inadequate."),
+        Rule("review_time_missing", "Review time not recorded for a denial's clinical review", "low",
+             _review_time_missing, description="Without duration_ms the short-review check can't run."),
         PRIOR_AUTH.rules[3],
         Rule("unsigned_review", "Denial's clinical review not signed by the reviewer's enrolled key", "high",
              _unsigned_review, description="Without the reviewer's own signature the record shows the system "
@@ -253,6 +304,9 @@ PRIOR_AUTH_V2 = Profile(
         Rule("no_evidence_viewed", "Reviewer opened no case evidence before deciding", "medium",
              _no_evidence_viewed, description="No review.evidence_viewed event by the reviewer for this "
                                               "case before their review."),
+        Rule("late_record", "Recorded more than 48 hours after it says it happened", "medium", _late_record,
+             description="The event's own occurred_at is long before the ledger received it. Can be a late batch "
+                         "upload; can also be backdating. The ledger's received_at is the time it can vouch for."),
     ],
 )
 

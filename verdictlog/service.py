@@ -15,7 +15,7 @@ import json
 import re
 import secrets
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -27,7 +27,7 @@ from .keys import KeyRing
 from .models import ApiKey, Checkpoint, Cosignature, Org, Record, Stream
 from .profiles import PROFILES
 from .reviewers import attestation_problem
-from .schema import Event
+from .schema import Event, parse_timestamp
 
 GENESIS = "0" * 64
 SCOPES = {"events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"}
@@ -36,6 +36,7 @@ SCOPES = {"events:write", "records:read", "checkpoints:write", "streams:admin", 
 ADMIN_EVENT_TYPES = {"reviewer.enrolled", "credential.verified"}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 _append_lock = threading.Lock()  # serialises appends within one process (SQLite); Postgres also row-locks
+MAX_CLOCK_SKEW = timedelta(minutes=10)  # occurred_at may be at most this far ahead of the ledger's clock
 
 
 class ConflictError(Exception):
@@ -121,14 +122,41 @@ def get_stream(s: Session, org: Org, name: str, lock: bool = False) -> Stream:
 
 
 # ---------- appending ----------
-def validate_event(stream: Stream, raw: dict) -> Event:
+def validate_event(stream: Stream, raw: dict, org_slug: str) -> Event:
     ev = Event.model_validate(raw)
     PROFILES[stream.profile].validate(ev)
+    if ev.occurred_at and parse_timestamp(ev.occurred_at) > datetime.now(timezone.utc) + MAX_CLOCK_SKEW:
+        raise ValueError("occurred_at is in the future")
     if ev.attestation is not None:
-        problem = attestation_problem(ev.payload())
+        problem = attestation_problem(ev.payload(), org_slug, stream.name)
         if problem:
             raise ValueError(f"reviewer signature rejected: {problem}")
     return ev
+
+
+def _enrollments(s: Session, stream: Stream, reviewer_id: str) -> list[dict]:
+    rows = s.scalars(select(Record.entry_json).where(
+        Record.stream_id == stream.id, Record.event_type == "reviewer.enrolled", Record.subject == reviewer_id)
+        .order_by(Record.seq))
+    return [json.loads(r)["event"].get("attrs", {}) for r in rows]
+
+
+def _check_signed_review(s: Session, org: Org, stream: Stream, payload: dict, digest: str,
+                         batch_enrolled: dict[str, list[dict]], batch_digests: set[str]) -> None:
+    """A signed review is accepted only if a key enrolled for that reviewer earlier in this stream
+    verifies it, and only once. Otherwise one ordinary write key could add a signature the
+    independent verifier must reject, and the append-only log would fail verification for good."""
+    who = payload["actor"]["id"]
+    enrolled = _enrollments(s, stream, who) + batch_enrolled.get(who, [])
+    if not enrolled:
+        raise ValueError(f"reviewer signature rejected: no key is enrolled for {who} in this stream")
+    problems = [attestation_problem(payload, org.slug, stream.name, a) for a in enrolled]
+    if all(problems):
+        raise ValueError(f"reviewer signature rejected: {problems[-1]}")
+    if digest in batch_digests or s.scalars(select(Record.id).where(
+            Record.stream_id == stream.id, Record.subject == payload["subject"],
+            Record.event_type == "decision.reviewed", Record.request_digest == digest)).first():
+        raise ConflictError("this signed review is already recorded")
 
 
 def append(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: list[dict],
@@ -152,9 +180,11 @@ def append(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: li
 def _append_locked(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: list[dict],
                    idempotency_keys: list[str | None]) -> list[tuple[Record, bool]]:
     stream = get_stream(s, org, stream_name, lock=True)
-    events = [validate_event(stream, r) for r in raw_events]
+    events = [validate_event(stream, r, org.slug) for r in raw_events]
     out: list[tuple[Record, bool]] = []
     seen: dict[str, Record] = {}
+    batch_enrolled: dict[str, list[dict]] = {}
+    batch_digests: set[str] = set()
     for ev, ikey in zip(events, idempotency_keys):
         payload = ev.payload()
         digest = sha256_hex(canonical_bytes(payload))
@@ -166,6 +196,11 @@ def _append_locked(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_ev
                     raise ConflictError(f"idempotency key '{ikey}' was already used for a different event")
                 out.append((prior, False))
                 continue
+        if ev.attestation is not None:
+            _check_signed_review(s, org, stream, payload, digest, batch_enrolled, batch_digests)
+            batch_digests.add(digest)
+        if ev.type == "reviewer.enrolled":
+            batch_enrolled.setdefault(ev.subject, []).append(payload.get("attrs", {}))
         now = utcnow()
         kid = keys.active.key_id
         entry = {"v": 1, "org": org.slug, "stream": stream.name, "seq": stream.head_seq + 1,

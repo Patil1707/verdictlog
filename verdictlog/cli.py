@@ -66,7 +66,44 @@ def _demo_npi(base: int) -> str:
     return next(stem + str(d) for d in range(10) if npi_is_valid(stem + str(d)))
 
 
-def _demo_events() -> list[dict]:
+def _demo_t0():
+    """Demo times are relative to now (about a day ago), so nothing looks backdated or in the future."""
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(hours=26)).replace(second=0, microsecond=0)
+
+
+def _demo_reviewers(people: dict, t0, fp, passkey_ids=(), failed_npi=(), npi_base=2026_0000) -> tuple[list, dict]:
+    """Enrol `people` ({id: role}) with their own signing keys, plus a CA licence check and an NPI check
+    for each clinician (synthetic registry and board answers). Returns (events, keys)."""
+    from datetime import timedelta
+
+    from .reviewers import (ReviewerKey, SoftwarePasskey, credential_event, enrollment_event,
+                            license_check_event)
+    ts = lambda minutes: (t0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    keys = {rid: SoftwarePasskey() if rid in passkey_ids else ReviewerKey.generate() for rid in people}
+    ev = []
+    for n, (rid, role) in enumerate(people.items()):
+        npi = _demo_npi(npi_base + n)
+        if isinstance(keys[rid], SoftwarePasskey):
+            enr = keys[rid].enrollment_event(rid, role, npi=npi)
+            enr["occurred_at"] = ts(-3000)
+        else:
+            enr = enrollment_event(rid, keys[rid].public_hex, role, npi=npi, occurred_at=ts(-3000))
+        ev.append(enr)
+        if role != "non_clinical":
+            ev.append(license_check_event(rid, "CA", f"A{n}0912", "active", source="demo-state-board",
+                                          license_expires="2028-06-30", evidence_sha256=fp.digest(f"board-{rid}"),
+                                          checked_at=t0 - timedelta(days=3)))
+            bad = rid in failed_npi
+            lookup = {"found": True, "enumeration_type": "NPI-1", "status": "D" if bad else "A",
+                      "response_sha256": fp.digest(f"registry-{rid}"),
+                      "taxonomies": [{"code": "207R00000X", "primary": True, "state": "CA", "license": f"A{n}0912"}]}
+            ev.append(credential_event(rid, npi, lookup, license_state="CA", source="demo-registry",
+                                       checked_at=t0 - timedelta(days=2)))
+    return ev, keys
+
+
+def _demo_events(org: str = "demo", stream: str = "prior-auth") -> list[dict]:
     """A small, synthetic prior-auth story with a few problems to find.
 
     Reviewers are enrolled with their own signing keys (ph-102 with a passkey,
@@ -78,39 +115,18 @@ def _demo_events() -> list[dict]:
     reviewer with a failed NPI check (case-1017), no evidence opened before
     deciding (case-1020), member not notified (case-1022).
     """
-    from datetime import datetime, timedelta, timezone
+    from datetime import timedelta
 
     from .client import Fingerprinter
-    from .reviewers import (ReviewerKey, SoftwarePasskey, credential_event, enrollment_event, evidence_viewed_event,
-                            license_check_event)
+    from .reviewers import evidence_viewed_event
 
-    t0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    t0 = _demo_t0()
     ts = lambda minutes: (t0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
     fp = Fingerprinter("demo-only-fingerprint-secret-not-for-real-use")
     people = {"ph-101": "physician", "ph-102": "physician", "ph-103": "nurse", "ph-104": "physician",
               "nc-201": "non_clinical"}
     # ph-102 signs with a passkey (a software stand-in for Face ID / a security key); the rest with Ed25519 keys.
-    keys = {rid: SoftwarePasskey() if rid == "ph-102" else ReviewerKey.generate() for rid in people}
-
-    ev = []
-    for n, (rid, role) in enumerate(people.items()):
-        npi = _demo_npi(2026_0000 + n)
-        if isinstance(keys[rid], SoftwarePasskey):
-            enr = keys[rid].enrollment_event(rid, role, npi=npi)
-            enr["occurred_at"] = ts(-3000)
-        else:
-            enr = enrollment_event(rid, keys[rid].public_hex, role, npi=npi, occurred_at=ts(-3000))
-        ev.append(enr)
-        if role != "non_clinical":
-            ev.append(license_check_event(rid, "CA", f"A{n}0912", "active", source="demo-state-board",
-                                          license_expires="2028-06-30", evidence_sha256=fp.digest(f"board-{rid}"),
-                                          checked_at=t0 - timedelta(days=3)))
-            bad = rid == "ph-104"
-            lookup = {"found": True, "enumeration_type": "NPI-1", "status": "D" if bad else "A",
-                      "response_sha256": fp.digest(f"registry-{rid}"),
-                      "taxonomies": [{"code": "207R00000X", "primary": True, "state": "CA", "license": f"A{n}0912"}]}
-            ev.append(credential_event(rid, npi, lookup, license_state="CA", source="demo-registry",
-                                       checked_at=t0 - timedelta(days=2)))
+    ev, keys = _demo_reviewers(people, t0, fp, passkey_ids=("ph-102",), failed_npi=("ph-104",))
 
     def ai(s, out, v, at):
         return {"type": "decision.proposed", "subject": s, "outcome": out, "confidence": "0.86", "occurred_at": ts(at),
@@ -127,7 +143,7 @@ def _demo_events() -> list[dict]:
     def rv(s, out, ms, rid, at, sign=True):
         e = {"type": "decision.reviewed", "subject": s, "outcome": out, "duration_ms": ms, "occurred_at": ts(at),
              "actor": {"type": "human", "id": rid, "role": people[rid]}}
-        return keys[rid].sign(e) if sign else e
+        return keys[rid].sign(e, org, stream) if sign else e
 
     def fin(s, out, at, human=True):
         actor = {"type": "human", "id": "dr-201", "role": "physician"} if human else {"type": "system", "id": "rules-engine"}
@@ -172,6 +188,83 @@ def _demo_events() -> list[dict]:
     return ev
 
 
+def _imr_demo_events(org: str = "demo", stream: str = "ca-imr-cases") -> list[dict]:
+    """Real case types and appeal outcomes, synthetic everything else (see demo_data/README.md).
+
+    Each row of demo_data/ca_imr_sample.csv is a real California health-plan denial that went to
+    Independent Medical Review. The demo replays it as: AI recommends denial, a clinician opens the
+    evidence and signs the denial, the plan finalizes and notifies the member, then the independent
+    review's real outcome is recorded (action.executed by the state program), and an overturned denial
+    becomes an approval. Twelve upheld denials (picked at random) get one synthetic problem each: short
+    review, unsigned, no evidence opened, no clinician, member not notified, review time missing. Only
+    upheld denials get them because the rules look at denials, and an overturned one ends approved."""
+    import csv
+    import random
+    from datetime import timedelta
+    from importlib.resources import files
+
+    from .client import Fingerprinter
+    from .reviewers import evidence_viewed_event
+
+    t0 = _demo_t0() - timedelta(hours=14)     # spread over the last ~40 hours
+    ts = lambda minutes: (t0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    fp = Fingerprinter("demo-only-fingerprint-secret-not-for-real-use")
+    people = {"ph-301": "physician", "ph-302": "physician", "ph-303": "pharmacist", "ph-304": "physician"}
+    ev, keys = _demo_reviewers(people, t0, fp, npi_base=2026_0300)
+    rows = list(csv.DictReader(files("verdictlog.demo_data").joinpath("ca_imr_sample.csv")
+                               .read_text(encoding="utf-8").splitlines()))
+    rng = random.Random(1120)
+    clip = lambda v: v[:200]  # noqa: E731
+    upheld = [i for i, r in enumerate(rows) if not r["Determination"].startswith("Overturned")]
+    kinds = ["no_clinician", "short", "unsigned", "blind", "not_notified", "no_time"] * 2
+    planted = dict(zip(rng.sample(upheld, min(len(kinds), len(upheld))), kinds))
+    for i, r in enumerate(rows):
+        s, m = f"imr-{r['ReferenceID']}", i * 18
+        rid = "ph-303" if r["TreatmentCategory"] == "Pharmacy" else ("ph-301", "ph-302", "ph-304")[i % 3]
+        problem = planted.get(i)
+        overturned = r["Determination"].startswith("Overturned")
+        ev.append({"type": "decision.proposed", "subject": s, "outcome": "deny", "occurred_at": ts(m),
+                   "confidence": f"0.{rng.randint(70, 97)}", "reasons": [clip(r["Type"])[:80]],
+                   "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
+                   "policy": {"id": "UM-" + r["TreatmentCategory"].upper().replace(" ", "-").replace("&", "AND")[:30],
+                              "version": "1"},
+                   "evidence": {"clinical_inputs": fp.digest(f"chart-{s}")},
+                   "attrs": {"jurisdiction": "CA", "diagnosis": clip(r["DiagnosisCategory"]),
+                             "diagnosis_detail": clip(r["DiagnosisSubCategory"]),
+                             "treatment": clip(r["TreatmentCategory"]), "treatment_detail": clip(r["TreatmentSubCategory"]),
+                             "case_type": clip(r["Type"]), "review_type": clip(r["IMRType"]),
+                             "source": "ca-dmhc-imr", "source_ref": r["ReferenceID"], "report_year": r["ReportYear"]}})
+        if problem == "no_clinician":
+            ev.append({"type": "decision.finalized", "subject": s, "outcome": "deny", "occurred_at": ts(m + 1),
+                       "actor": {"type": "system", "id": "rules-engine"}})
+        else:
+            ms = None if problem == "no_time" else rng.randint(20, 55) * 1000 if problem == "short" \
+                else rng.randint(4, 15) * 60_000
+            if problem != "blind":
+                ev.append(evidence_viewed_event(s, rid, people[rid], {"clinical_notes": fp.digest(f"notes-{s}")},
+                                                duration_ms=(ms or 240_000) // 2, occurred_at=ts(m + 1)))
+            review = {"type": "decision.reviewed", "subject": s, "outcome": "deny", "occurred_at": ts(m + 3),
+                      "actor": {"type": "human", "id": rid, "role": people[rid]}}
+            if ms is not None:
+                review["duration_ms"] = ms
+            ev.append(review if problem == "unsigned" else keys[rid].sign(review, org, stream))
+            ev.append({"type": "decision.finalized", "subject": s, "outcome": "deny", "occurred_at": ts(m + 4),
+                       "actor": {"type": "human", "id": rid, "role": people[rid]}})
+        if problem != "not_notified":
+            ev.append({"type": "decision.notified", "subject": s, "occurred_at": ts(m + 5),
+                       "actor": {"type": "system", "id": "mailer"}})
+        ev.append({"type": "action.executed", "subject": s, "outcome": "overturned" if overturned else "upheld",
+                   "occurred_at": ts(m + 12), "actor": {"type": "system", "id": "ca-dmhc-imr"},
+                   "attrs": {"stage": "independent_medical_review", "source": "ca-dmhc-imr",
+                             "imr_days_to_review": r["DaysToReview"] or "unknown"}})
+        if overturned:
+            ev.append({"type": "decision.finalized", "subject": s, "outcome": "approve", "occurred_at": ts(m + 13),
+                       "actor": {"type": "system", "id": "plan-um"}, "attrs": {"after": "imr_overturned"}})
+            ev.append({"type": "decision.notified", "subject": s, "occurred_at": ts(m + 14),
+                       "actor": {"type": "system", "id": "mailer"}})
+    return ev
+
+
 def cmd_demo(args) -> int:
     from sqlalchemy import select
 
@@ -187,16 +280,20 @@ def cmd_demo(args) -> int:
     if not org:
         org = service.create_org(s, "demo", "Demo Health Plan")
         service.create_stream(s, org, "prior-auth", "us.prior_auth.v2")
+        service.create_stream(s, org, "ca-imr-cases", "us.prior_auth.v2")
         s.commit()
-        service.append(s, keys, org, "prior-auth", _demo_events())
-        st = service.get_stream(s, org, "prior-auth")
-        service.create_checkpoint(s, keys, org, st, settings.log_origin)
+        service.append(s, keys, org, "prior-auth", _demo_events("demo", "prior-auth"))
+        service.append(s, keys, org, "ca-imr-cases", _imr_demo_events("demo", "ca-imr-cases"))
+        for name in ("prior-auth", "ca-imr-cases"):
+            service.create_checkpoint(s, keys, org, service.get_stream(s, org, name), settings.log_origin)
     token = service.create_api_key(s, org, ALL_SCOPES, label="demo")
     s.commit()
     s.close()
     url = f"http://localhost:{args.port}"
     signin = f"{url}/console/#key={token}"
-    print("\nVerdictlog demo is ready (synthetic data only).\n", flush=True)
+    print("\nVerdictlog demo is ready.", flush=True)
+    print("  prior-auth:    a synthetic story with planted problems")
+    print("  ca-imr-cases:  120 real California appeal cases (DMHC, CC BY) with synthetic reviews\n", flush=True)
     print(f"  Console:  {signin}")
     print(f"  API key:  {token}")
     print(f"  API docs: {url}/docs\n")

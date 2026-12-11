@@ -11,11 +11,13 @@ class Settings:
     checkpoint_interval_seconds: int = 60   # 0 disables the background checkpointer
     log_origin: str = "localhost"           # this deployment's public name; goes into every checkpoint
     witness_urls: tuple = ()                # outside witnesses that cosign checkpoints
+    witness_keys: tuple = ()                # pinned witness public keys (hex); empty: learn each witness's key from it
     rate_limit_per_minute: int = 1200       # per API key
     rate_limit_backend: str = "auto"        # memory | database | auto (database unless SQLite)
     max_batch: int = 500
     max_body_bytes: int = 2_000_000         # larger requests are refused with 413 before being read
     auto_migrate: bool = True               # upgrade the database schema on start; set false to require `verdictlog db upgrade`
+    expose_docs: bool = True                # serve /docs and /openapi.json
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -27,9 +29,11 @@ class Settings:
             checkpoint_interval_seconds=int(get("checkpoint_interval_seconds", cls.checkpoint_interval_seconds)),
             log_origin=get("log_origin", cls.log_origin),
             witness_urls=tuple(u.strip().rstrip("/") for u in get("witness_urls", "").split(",") if u.strip()),
+            witness_keys=tuple(k.strip().lower() for k in get("witness_keys", "").split(",") if k.strip()),
             rate_limit_per_minute=int(get("rate_limit_per_minute", cls.rate_limit_per_minute)),
             rate_limit_backend=get("rate_limit_backend", cls.rate_limit_backend),
             max_batch=int(get("max_batch", cls.max_batch)),
             max_body_bytes=int(get("max_body_bytes", cls.max_body_bytes)),
             auto_migrate=str(get("auto_migrate", "true")).strip().lower() not in ("0", "false", "no", "off"),
+            expose_docs=str(get("expose_docs", "true")).strip().lower() not in ("0", "false", "no", "off"),
         )

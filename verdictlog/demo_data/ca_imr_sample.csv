@@ -1,0 +1,121 @@
+ReferenceID,ReportYear,DiagnosisCategory,DiagnosisSubCategory,TreatmentCategory,TreatmentSubCategory,Type,IMRType,Determination,DaysToReview
+EI23-38558,2023,Orth/Musculoskeletal,Back Pain,Elect/Therm/Radfreq,Radiofreq Ablat,Experimental/Investigational,Standard,Upheld Decision of Health Plan,25
+EI23-38643,2023,Digestive System/ GI,GERD/Reflux Disease,Gen Surg Proc,GERD Procedure,Experimental/Investigational,Standard,Overturned Decision of Health Plan,33
+EI23-38916,2023,Infectious Disease,Bacterial Infection,Pharmacy,Antibiotics,Experimental/Investigational,Expedited,Upheld Decision of Health Plan,16
+EI23-39237,2023,Cancer,Colon,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Overturned Decision of Health Plan,28
+EI23-39478,2023,Prevention/Good Hlth,Not Applicable,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Upheld Decision of Health Plan,43
+EI23-39485,2023,CNS/ Neuromusc Dis,Migraine,Pain Management,Nerve Block,Experimental/Investigational,Standard,Overturned Decision of Health Plan,22
+EI23-39524,2023,Cancer,Bladder,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Upheld Decision of Health Plan,28
+EI23-39829,2023,Ears/Nose/Throat,Deviated Septum,Ear-Nose-Thro Proc,Sinus Surgery,Experimental/Investigational,Standard,Upheld Decision of Health Plan,21
+EI23-39861,2023,Infectious Disease,Bacterial Infection,Diag Imag & Screen,Lab Work,Experimental/Investigational,Standard,Overturned Decision of Health Plan,23
+EI23-39874,2023,Endocrine/Metabolic,High Cholesterol,Pharmacy,Weight Control,Experimental/Investigational,Standard,Overturned Decision of Health Plan,29
+EI23-39945,2023,Orth/Musculoskeletal,Other,Pharmacy,Other,Experimental/Investigational,Expedited,Upheld Decision of Health Plan,13
+EI23-40395,2023,CNS/ Neuromusc Dis,Alzheimer's Disease,Diag Imag & Screen,PET Scan,Experimental/Investigational,Standard,Overturned Decision of Health Plan,21
+EI23-40444,2023,Endocrine/Metabolic,Obesity,Pharmacy,Diabetic Medication,Experimental/Investigational,Standard,Upheld Decision of Health Plan,20
+EI23-40457,2023,Ears/Nose/Throat,Rhinitis,Ear-Nose-Thro Proc,Other,Experimental/Investigational,Standard,Upheld Decision of Health Plan,21
+EI23-40543,2023,Mental Disorder,Depression,Pharmacy,Anti-Depressants,Experimental/Investigational,Expedited,Overturned Decision of Health Plan,14
+EI24-41082,2024,Cancer,Ovarian,Cancer Care,Cancer Rx,Experimental/Investigational,Expedited,Overturned Decision of Health Plan,11
+EI24-41132,2024,Cardiac/Circ Problem,Lymphedema,DME,Compression Garments,Experimental/Investigational,Expedited,Overturned Decision of Health Plan,12
+EI24-41470,2024,Cancer,Breast,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Overturned Decision of Health Plan,15
+EI24-41763,2024,Cancer,Sarcoma,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Overturned Decision of Health Plan,21
+EI24-41833,2024,Cancer,Prostate,Cancer Care,Other,Experimental/Investigational,Expedited,Upheld Decision of Health Plan,8
+EI24-41930,2024,CNS/ Neuromusc Dis,Apnea/Sleep Apnea,Gen Surg Proc,Other,Experimental/Investigational,Expedited,Overturned Decision of Health Plan,7
+EI24-42287,2024,Cancer,Prostate,Diag Imag & Screen,Genetic/Genomic Test,Experimental/Investigational,Standard,Upheld Decision of Health Plan,20
+EI25-43894,2025,GU/ Kidney Disorder,Female Breast Dis/Lump/Cyst,Reconstr/Plast Proc,Implant Removal,Experimental/Investigational,Standard,Upheld Decision of Health Plan,49
+EI25-44693,2025,Ears/Nose/Throat,Rhinitis,Ear-Nose-Thro Proc,Sinus Surgery,Experimental/Investigational,Standard,Overturned Decision of Health Plan,21
+EI25-45838,2025,Endocrine/Metabolic,Hormone Abnormality,Pharmacy,Hormones,Experimental/Investigational,Expedited,Upheld Decision of Health Plan,17
+EI25-45844,2025,Orth/Musculoskeletal,Hip Problem/Pain,Orthopedic Proc,Other,Experimental/Investigational,Standard,Upheld Decision of Health Plan,17
+EI25-46233,2025,Orth/Musculoskeletal,Back Pain,Gen Surg Proc,Other,Experimental/Investigational,Expedited,Upheld Decision of Health Plan,9
+MN23-38554,2023,Trauma/ Injuries,Brain Injury/Concussion,Rehab/ Svc - Outpt,Trau Brain Inj Prog,Medical Necessity,Expedited,Overturned Decision of Health Plan,3
+MN23-38627,2023,Mental Disorder,Anxiety,Mental Health,Intensive Outpt Prog,Medical Necessity,Expedited,Overturned Decision of Health Plan,11
+MN23-38752,2023,Skin Disorders,Dermatitis,Pharmacy,Skin Treatment,Medical Necessity,Standard,Overturned Decision of Health Plan,17
+MN23-38921,2023,Mental Disorder,Schizophrenia,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN23-38932,2023,GU/ Kidney Disorder,Other,Pharmacy,Biologics,Medical Necessity,Expedited,Overturned Decision of Health Plan,10
+MN23-38939,2023,GU/ Kidney Disorder,Female Breast Dis/Lump/Cyst,Diag Imag & Screen,MRI,Medical Necessity,Standard,Upheld Decision of Health Plan,15
+MN23-39061,2023,Cardiac/Circ Problem,Lymphedema,Gen Surg Proc,Bariatric Surgery,Medical Necessity,Expedited,Upheld Decision of Health Plan,4
+MN23-39088,2023,Mental Disorder,Anxiety,Pharmacy,Sedatives/ Hypnotics,Medical Necessity,Standard,Upheld Decision of Health Plan,26
+MN23-39098,2023,Foot Disorder,Pes Planus/Flat Feet,DME,Shoe Inserts,Medical Necessity,Expedited,Overturned Decision of Health Plan,7
+MN23-39108,2023,Cancer,Breast,Diag Imag & Screen,Genetic/Genomic Test,Medical Necessity,Expedited,Overturned Decision of Health Plan,2
+MN23-39218,2023,Orth/Musculoskeletal,Osteoarthritis,Pain Management,Viscosupp Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,12
+MN23-39272,2023,Cancer,Breast,Cancer Care,Proton Beam,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN23-39374,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,17
+MN23-39378,2023,Skin Disorders,Skin Lesion,Elect/Therm/Radfreq,Other,Medical Necessity,Standard,Upheld Decision of Health Plan,24
+MN23-39452,2023,Pediatrics,Congenital Deformity,DME,Cranial Helmet,Medical Necessity,Standard,Overturned Decision of Health Plan,24
+MN23-39460,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Expedited,Overturned Decision of Health Plan,3
+MN23-39576,2023,Cardiac/Circ Problem,Stroke/ CVA,Rehab/Svcs SNF Inpt,Inpt Discharge,Medical Necessity,Expedited,Overturned Decision of Health Plan,6
+MN23-39632,2023,Cancer,Lymphoma,Pharmacy,Biologics,Medical Necessity,Expedited,Upheld Decision of Health Plan,7
+MN23-39672,2023,Endocrine/Metabolic,Diabetes,Rehab/Svcs SNF Inpt,Inpt Discharge,Medical Necessity,Expedited,Upheld Decision of Health Plan,4
+MN23-39703,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,6
+MN23-39766,2023,Prevention/Good Hlth,Not Applicable,Ob-Gyn Proc,Fertility Preservation,Medical Necessity,Expedited,Upheld Decision of Health Plan,5
+MN23-39924,2023,Mental Disorder,Anxiety,Mental Health,Behavioral Therapy,Medical Necessity,Standard,Overturned Decision of Health Plan,23
+MN23-39983,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,20
+MN23-39992,2023,Mental Disorder,Depression,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,4
+MN23-40008,2023,GU/ Kidney Disorder,Ovarian Cyst,Pharmacy,Weight Control,Medical Necessity,Expedited,Overturned Decision of Health Plan,8
+MN23-40057,2023,Mental Disorder,Substance Use Disorder,Mental Health,RTC,Medical Necessity,Expedited,Upheld Decision of Health Plan,6
+MN23-40076,2023,CNS/ Neuromusc Dis,Migraine,Pharmacy,Migraine Rx,Medical Necessity,Expedited,Overturned Decision of Health Plan,2
+MN23-40081,2023,Genetic Diseases,Muscular Dystrophy,DME,Special Bed,Medical Necessity,Expedited,Upheld Decision of Health Plan,4
+MN23-40126,2023,Immuno Disorders,Arthritis,Pain Management,Viscosupp Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN23-40177,2023,CNS/ Neuromusc Dis,Epilepsy,Pharmacy,Epileptic Medication,Medical Necessity,Standard,Upheld Decision of Health Plan,22
+MN23-40179,2023,Orth/Musculoskeletal,Osteoarthritis,Pain Management,Viscosupp Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN23-40180,2023,Mental Disorder,Anxiety,Mental Health,RTC,Medical Necessity,Expedited,Upheld Decision of Health Plan,5
+MN23-40183,2023,Digestive System/ GI,Appendicitis,Gen Surg Proc,Appendectomy,Medical Necessity,Standard,Upheld Decision of Health Plan,17
+MN23-40226,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Expedited,Upheld Decision of Health Plan,3
+MN23-40278,2023,Endocrine/Metabolic,Diabetes,Pharmacy,Weight Control,Medical Necessity,Expedited,Overturned Decision of Health Plan,3
+MN23-40279,2023,Mental Disorder,Substance Use Disorder,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,11
+MN23-40287,2023,Mental Disorder,Depression,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN23-40391,2023,Immuno Disorders,Arthritis,Pharmacy,Arthritis Rx,Medical Necessity,Expedited,Upheld Decision of Health Plan,5
+MN23-40433,2023,Pediatrics,Short Stature,Pharmacy,Hormones,Medical Necessity,Standard,Overturned Decision of Health Plan,21
+MN23-40656,2023,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,20
+MN24-40703,2024,Dental Problems,Tooth Ache,Dent/Orthodont Proc,Other,Medical Necessity,Standard,Overturned Decision of Health Plan,22
+MN24-40799,2024,Cancer,Brain,Cancer Care,Cancer Rx,Medical Necessity,Expedited,Upheld Decision of Health Plan,3
+MN24-40816,2024,Orth/Musculoskeletal,Back Pain,Pain Management,Epidural Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,7
+MN24-40929,2024,Mental Disorder,PTSD,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,6
+MN24-41174,2024,Endocrine/Metabolic,Diabetes,Pharmacy,Diabetic Medication,Medical Necessity,Expedited,Overturned Decision of Health Plan,6
+MN24-41200,2024,Mental Disorder,Substance Use Disorder,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN24-41206,2024,Mental Disorder,Alcohol Use Disorder,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,4
+MN24-41243,2024,CNS/ Neuromusc Dis,Other,Home Health Care,Other,Medical Necessity,Standard,Upheld Decision of Health Plan,21
+MN24-41479,2024,Respiratory System,Breathing Problem,Pharmacy,Asthma Rx,Medical Necessity,Expedited,Overturned Decision of Health Plan,6
+MN24-41487,2024,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,21
+MN24-41749,2024,Orth/Musculoskeletal,Knee Problem/Pain,Diag Imag & Screen,MRI,Medical Necessity,Expedited,Upheld Decision of Health Plan,6
+MN24-41871,2024,Endocrine/Metabolic,Diabetes,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,13
+MN24-41995,2024,CNS/ Neuromusc Dis,Migraine,Pharmacy,Migraine Rx,Medical Necessity,Standard,Upheld Decision of Health Plan,14
+MN24-42017,2024,Endocrine/Metabolic,Thyroid Problems,Pharmacy,Biologics,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN24-42043,2024,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Upheld Decision of Health Plan,21
+MN24-42139,2024,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,19
+MN24-42228,2024,Orth/Musculoskeletal,Osteoarthritis,Pain Management,Viscosupp Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN24-42364,2024,Endocrine/Metabolic,Diabetes,Pharmacy,Diabetic Medication,Medical Necessity,Standard,Upheld Decision of Health Plan,21
+MN24-42395,2024,CNS/ Neuromusc Dis,Seizures,Diag Imag & Screen,Other,Medical Necessity,Expedited,Upheld Decision of Health Plan,4
+MN24-42483,2024,Cancer,Sarcoma,Acute Med Svc Inpt,Med/ Surg,Medical Necessity,Standard,Upheld Decision of Health Plan,15
+MN24-42496,2024,Respiratory System,Asthma,Pharmacy,Biologics,Medical Necessity,Expedited,Overturned Decision of Health Plan,6
+MN24-42557,2024,Orth/Musculoskeletal,Knee Problem/Pain,Orthopedic Proc,Arthroscopy,Medical Necessity,Standard,Overturned Decision of Health Plan,21
+MN24-42618,2024,Orth/Musculoskeletal,Neck Problem/Pain,Diag Imag & Screen,MRI,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN24-42818,2024,Orth/Musculoskeletal,Osteoarthritis,Pain Management,Viscosupp Injection,Medical Necessity,Standard,Overturned Decision of Health Plan,25
+MN24-42871,2024,Foot Disorder,Bunion,DME,Shoe Inserts,Medical Necessity,Standard,Overturned Decision of Health Plan,20
+MN24-42875,2024,Ears/Nose/Throat,Sinusitis,Ear-Nose-Thro Proc,Sinus Surgery,Medical Necessity,Standard,Overturned Decision of Health Plan,21
+MN24-43155,2024,Cancer,Gastric/Stomach,Cancer Care,Cancer Rx,Medical Necessity,Expedited,Upheld Decision of Health Plan,4
+MN24-43194,2024,Trauma/ Injuries,Injury,DME,Electric Scooter,Medical Necessity,Standard,Upheld Decision of Health Plan,20
+MN24-43209,2024,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,6
+MN24-43298,2024,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,18
+MN25-43432,2025,Mental Disorder,Depression,Mental Health,RTC,Medical Necessity,Standard,Overturned Decision of Health Plan,27
+MN25-43562,2025,CNS/ Neuromusc Dis,Multiple Sclerosis,Pharmacy,Neuromuscular RX,Medical Necessity,Standard,Overturned Decision of Health Plan,15
+MN25-43620,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,19
+MN25-43633,2025,Cardiac/Circ Problem,Heart Disease,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,17
+MN25-43787,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,16
+MN25-44536,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,16
+MN25-44551,2025,Orth/Musculoskeletal,Back Pain,Diag Imag & Screen,MRI,Medical Necessity,Standard,Overturned Decision of Health Plan,6
+MN25-44762,2025,Orth/Musculoskeletal,Muscle Spasms,Diag Imag & Screen,Biopsy,Medical Necessity,Expedited,Upheld Decision of Health Plan,3
+MN25-44772,2025,Genetic Diseases,Other,Ob-Gyn Proc,Infertility Tx,Medical Necessity,Standard,Overturned Decision of Health Plan,11
+MN25-44806,2025,CNS/ Neuromusc Dis,Migraine,Pharmacy,Botox Injection,Medical Necessity,Expedited,Overturned Decision of Health Plan,4
+MN25-44831,2025,Immuno Disorders,Alopecia,Pharmacy,Anti-inflammatories,Medical Necessity,Standard,Overturned Decision of Health Plan,21
+MN25-44897,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,5
+MN25-45001,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,9
+MN25-45062,2025,Blood Related Disord,Anemia,Pharmacy,Vitamins,Medical Necessity,Standard,Overturned Decision of Health Plan,23
+MN25-45143,2025,Mental Disorder,Alcohol Use Disorder,Mental Health,RTC,Medical Necessity,Expedited,Overturned Decision of Health Plan,2
+MN25-45151,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,19
+MN25-45363,2025,Skin Disorders,Dermatitis,Pharmacy,Biologics,Medical Necessity,Standard,Overturned Decision of Health Plan,4
+MN25-45415,2025,Skin Disorders,Eczema,Pharmacy,Biologics,Medical Necessity,Standard,Overturned Decision of Health Plan,20
+MN25-45839,2025,Endocrine/Metabolic,Obesity,Pharmacy,Weight Control,Medical Necessity,Standard,Overturned Decision of Health Plan,10
+MN25-46100,2025,Digestive System/ GI,Ulcerative Colitis,Pharmacy,Biologics,Medical Necessity,Expedited,Overturned Decision of Health Plan,2
+MN25-46106,2025,CNS/ Neuromusc Dis,Migraine,Pharmacy,Migraine Rx,Medical Necessity,Expedited,Overturned Decision of Health Plan,5
+MN25-46253,2025,Skin Disorders,Psoriasis,Pharmacy,Skin Treatment,Medical Necessity,Standard,Overturned Decision of Health Plan,12
+MN25-46347,2025,Cancer,Breast,Diag/ MD Eval,OON Referral,Medical Necessity,Expedited,Overturned Decision of Health Plan,5

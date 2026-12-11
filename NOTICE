@@ -2,3 +2,9 @@ Verdictlog
 Copyright 2026 Piyush Patil
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes sample data (verdictlog/demo_data/ca_imr_sample.csv) derived from the
+"Independent Medical Review (IMR) Determinations, Trend" dataset published by the California
+Department of Managed Health Care, licensed under Creative Commons Attribution (CC BY):
+https://lab.data.ca.gov/dataset/independent-medical-review-imr-determinations-trend
+Changes: a sample of rows and a subset of columns. See verdictlog/demo_data/README.md.

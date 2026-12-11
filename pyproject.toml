@@ -31,12 +31,12 @@ dev = ["pytest>=8", "langchain-core>=0.3", "mcp>=2", "anyio>=4"]
 verdictlog = "verdictlog.cli:main"
 
 [tool.setuptools]
-packages = ["verdictlog", "verdictlog.console", "verdictlog.integrations", "verdictlog.migrations",
+packages = ["verdictlog", "verdictlog.console", "verdictlog.demo_data", "verdictlog.integrations", "verdictlog.migrations",
             "verdictlog.migrations.ledger", "verdictlog.migrations.ledger.versions",
             "verdictlog.migrations.witness", "verdictlog.migrations.witness.versions"]
 
 [tool.setuptools.package-data]
-verdictlog = ["console/*", "migrations/*/script.py.mako"]
+verdictlog = ["console/*", "migrations/*/script.py.mako", "demo_data/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

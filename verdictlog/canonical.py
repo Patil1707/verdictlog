@@ -15,7 +15,16 @@ class CanonicalError(ValueError):
     pass
 
 
+def _check_str(text: str, path: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise CanonicalError(f"{path}: text must be valid Unicode (no lone surrogates)") from None
+
+
 def _check(obj, path="$"):
+    if isinstance(obj, str):
+        _check_str(obj, path)
     if isinstance(obj, float):
         raise CanonicalError(f"{path}: floats are not allowed; send numbers as decimal strings")
     if isinstance(obj, int) and not isinstance(obj, bool) and abs(obj) > 2**53 - 1:
@@ -24,6 +33,7 @@ def _check(obj, path="$"):
         for k, v in obj.items():
             if not isinstance(k, str):
                 raise CanonicalError(f"{path}: object keys must be strings")
+            _check_str(k, path)
             _check(v, f"{path}.{k}")
     elif isinstance(obj, list):
         for i, v in enumerate(obj):

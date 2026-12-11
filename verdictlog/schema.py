@@ -10,6 +10,7 @@ reference, and anything sensitive goes in `evidence` as a keyed fingerprint
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -27,6 +28,39 @@ EVENT_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "
                "review.evidence_viewed", "reviewer.enrolled", "credential.verified")
 DECISION_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified")
 CREDENTIAL_OUTCOMES = ("verified", "failed")
+
+
+def parse_timestamp(value: str) -> datetime:
+    """An RFC 3339 timestamp that is also a real date and time (no 30 February)."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+# Best-effort guard against personal data in an event. It catches the obvious
+# mistakes (a field called patient_name, an email address, an SSN or a phone
+# number in free text); it cannot recognise every name, so integrations must
+# still send only pseudonymous references and keyed fingerprints.
+_PERSONAL_KEY_PARTS = {"name", "firstname", "lastname", "fullname", "surname", "dob", "birth", "birthdate",
+                       "birthday", "ssn", "address", "street", "zip", "zipcode", "postcode", "phone", "mobile",
+                       "email", "mrn"}
+_PERSONAL_KEYS = {"member_id", "memberid", "subscriber_id", "medical_record_number", "date_of_birth",
+                  "social_security", "social_security_number"}
+_PERSONAL_PATTERNS = (
+    (re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}"), "an email address"),
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "a social security number"),
+    (re.compile(r"(?<!\w)\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b"), "a phone number"),
+)
+
+
+def personal_data_problem(field: str, value: str, check_name: bool = False) -> str | None:
+    """Why `value` (in `field`) looks like personal data, or None. With check_name the field's
+    own name is checked too (for attrs, whose names the integration chooses)."""
+    if check_name and (field.lower() in _PERSONAL_KEYS
+                       or set(re.split(r"[_.-]", field.lower())) & _PERSONAL_KEY_PARTS):
+        return f"attrs.{field} looks like a personal-data field; send a keyed fingerprint in evidence instead"
+    for pattern, what in _PERSONAL_PATTERNS:
+        if pattern.search(value):
+            return f"{field} looks like it contains {what}; events must not carry personal data"
+    return None
 
 
 class Actor(BaseModel):
@@ -97,6 +131,18 @@ class Event(BaseModel):
     @model_validator(mode="after")
     def _shape(self):
         t = self.type
+        if self.occurred_at is not None:
+            try:
+                parse_timestamp(self.occurred_at)
+            except ValueError:
+                raise ValueError(f"occurred_at {self.occurred_at!r} is not a real date and time") from None
+        texts = [("subject", self.subject, False), ("actor.id", self.actor.id, False)]
+        texts += [(f"reasons[{i}]", r, False) for i, r in enumerate(self.reasons)]
+        texts += [(k, v, True) for k, v in self.attrs.items()]
+        for field, value, check_name in texts:
+            problem = personal_data_problem(field, value, check_name)
+            if problem:
+                raise ValueError(problem)
         if t in ("decision.proposed", "decision.reviewed", "decision.finalized") and not self.outcome:
             raise ValueError(f"{t} needs an outcome")
         if t in ("decision.reviewed", "review.evidence_viewed") and self.actor.type != "human":

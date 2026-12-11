@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -16,6 +17,7 @@ from collections import defaultdict, deque
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Path as FPath
 from pathlib import Path
 
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -28,13 +30,15 @@ from . import __version__, merkle, service
 from .canonical import CanonicalError, canonical_bytes
 from .config import Settings
 from .db import make_engine
-from .keys import KeyRing, verify
+from .keys import KeyRing, key_id_for, verify
 from .migrate import LEDGER, current, ensure_schema
 from .models import Org, RateCounter, Stream
 from .profiles import PROFILES, describe, summarize
 from .reviewers import b64url_encode, review_challenge, review_signing_bytes
 
 log = logging.getLogger("verdictlog")
+MAX_INT = 2**53 - 1   # the largest sequence number / tree size the API accepts (RFC 8785 safe integer)
+_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$")
 
 
 class StreamIn(BaseModel):
@@ -153,6 +157,15 @@ CONSOLE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
+def validation_detail(e: ValidationError) -> list:
+    """Pydantic's error list for a 422. Without the offending input if that input can't be encoded
+    (a lone surrogate, say), so a bad request can't turn the error response itself into a 500."""
+    try:
+        return json.loads(e.json(include_url=False))
+    except ValueError:
+        return json.loads(e.json(include_url=False, include_input=False))
+
+
 def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None]:
     prev = service.GENESIS
     for i, r in enumerate(records, start=1):
@@ -186,6 +199,43 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                else RateLimiter(settings.rate_limit_per_minute))
 
     witness_http = witness_clients or {u: httpx.Client(base_url=u, timeout=10) for u in settings.witness_urls}
+    pinned_witness_keys = {key_id_for(bytes.fromhex(k)): k for k in settings.witness_keys}
+    learned_witness_keys: dict[str, dict[str, str]] = {}
+    if witness_http and settings.log_origin == "localhost":
+        log.warning("VL_LOG_ORIGIN is 'localhost': set it to this deployment's public name so its checkpoints "
+                    "can't be confused with another deployment's at a shared witness")
+
+    def witness_keys_for(url: str, client) -> dict[str, str]:
+        """Keys a cosignature from `url` may be signed with: the pinned ones, else the witness's own published keys."""
+        if pinned_witness_keys:
+            return pinned_witness_keys
+        if url not in learned_witness_keys:
+            r = client.get("/v1/keys")
+            learned_witness_keys[url] = {k["key_id"]: k["public_key"] for k in r.json()["keys"]
+                                         if key_id_for(bytes.fromhex(k["public_key"])) == k["key_id"]}
+        return learned_witness_keys[url]
+
+    def cosignature_problem(url: str, client, export: dict, cos) -> str | None:
+        """Why a witness reply is not a valid cosignature of `export`, or None. Checked before storing,
+        so a broken or hostile witness can't make the console show a cosignature that isn't real."""
+        try:
+            cb, b = cos["body"], export["body"]
+            if cb.get("kind") != "cosignature" or cb.get("witness_key_id") != cos["key_id"]:
+                return "not a cosignature"
+            if (cb.get("checkpoint_hash") != hashlib.sha256(canonical_bytes(b)).hexdigest()
+                    or cb.get("tree_size") != b["tree_size"] or cb.get("root_hash") != b["root_hash"]
+                    or cb.get("origin") != f'{b["log_origin"]}/{b["org"]}/{b["stream"]}'):
+                return "cosignature is for a different checkpoint"
+            if not isinstance(cb.get("witnessed_at"), str) or not _TS.match(cb["witnessed_at"]):
+                return "cosignature has a malformed witnessed_at"
+            pub = witness_keys_for(url, client).get(cos["key_id"])
+            if not pub:
+                return "cosignature key is not a known key of this witness"
+            if not verify(pub, hashlib.sha256(canonical_bytes(cb)).digest(), cos["signature"]):
+                return "cosignature signature invalid"
+            return None
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            return f"malformed cosignature ({type(e).__name__})"
 
     def witness_checkpoint(s: Session, st: Stream, cp) -> None:
         """Ask every configured witness to cosign `cp`; record results. Never raises."""
@@ -212,12 +262,18 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                         continue
                     break
                 if r.status_code == 200:
-                    service.add_cosignature(s, cp, url, r.json())
+                    cos = r.json()
+                    problem = cosignature_problem(url, client, export, cos)
+                    if problem:
+                        log.error("witness %s sent an invalid cosignature for checkpoint %s: %s", url, cp.tree_size,
+                                  problem)
+                        continue
+                    service.add_cosignature(s, cp, url, cos)
                     got += 1
                 else:
                     log.error("witness %s refused checkpoint %s: %s %s", url, cp.tree_size, r.status_code, r.text[:300])
-            except (httpx.HTTPError, ValueError) as e:
-                log.warning("witness %s unreachable: %s", url, e)
+            except Exception as e:  # noqa: BLE001 - one bad witness must not stop the others or the checkpointer
+                log.warning("witness %s failed: %s: %s", url, type(e).__name__, e)
         cp.witness_status = f"cosigned {got}/{len(witness_http)}"
         s.commit()
 
@@ -226,12 +282,16 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         made = 0
         with SessionLocal() as s:
             for st in s.scalars(select(Stream)).all():
-                org = s.get(Org, st.org_id)
-                cp = service.create_checkpoint(s, keys, org, st, settings.log_origin)
-                made += cp is not None
-                latest = cp or service.latest_checkpoint(s, st)
-                if latest and witness_http and not latest.witness_status.startswith(f"cosigned {len(witness_http)}/"):
-                    witness_checkpoint(s, st, latest)
+                try:
+                    org = s.get(Org, st.org_id)
+                    cp = service.create_checkpoint(s, keys, org, st, settings.log_origin)
+                    made += cp is not None
+                    latest = cp or service.latest_checkpoint(s, st)
+                    if latest and witness_http and not latest.witness_status.startswith(f"cosigned {len(witness_http)}/"):
+                        witness_checkpoint(s, st, latest)
+                except Exception:  # keep checkpointing the other streams
+                    s.rollback()
+                    log.exception("checkpoint of stream %s failed", st.id)
         return made
 
     @contextlib.asynccontextmanager
@@ -250,8 +310,9 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         if task:
             task.cancel()
 
+    docs = {} if settings.expose_docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Verdictlog", version=__version__, lifespan=lifespan,
-                  description="Tamper-evident, independently verifiable records of AI decisions.")
+                  description="Tamper-evident, independently verifiable records of AI decisions.", **docs)
     app.state.checkpoint_all = checkpoint_all
 
     @app.middleware("http")
@@ -319,7 +380,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         try:
             return service.append(s, keys, org, name, events, ikeys)
         except ValidationError as e:
-            raise HTTPException(422, json.loads(e.json(include_url=False))) from None
+            raise HTTPException(422, validation_detail(e)) from None
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
 
@@ -370,14 +431,15 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         st = service.get_stream(s, org, name)
         body = {k: v for k, v in event.items() if k != "attestation"}
         try:
-            ev = service.validate_event(st, body)
+            ev = service.validate_event(st, body, org.slug)
         except ValidationError as e:
-            raise HTTPException(422, json.loads(e.json(include_url=False))) from None
+            raise HTTPException(422, validation_detail(e)) from None
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         payload = ev.payload()
-        return {"event": payload, "challenge": b64url_encode(review_challenge(payload)),
-                "signing_input": review_signing_bytes(payload).decode("utf-8")}
+        return {"event": payload, "org": org.slug, "stream": st.name,
+                "challenge": b64url_encode(review_challenge(payload, org.slug, st.name)),
+                "signing_input": review_signing_bytes(payload, org.slug, st.name).decode("utf-8")}
 
     @app.post("/v1/streams/{name}/events")
     def post_event(name: str, event: dict, idempotency_key: str | None = Header(None, max_length=128),
@@ -398,7 +460,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return {"records": [dict(service.export_record(r), created=c) for r, c in res]}
 
     @app.get("/v1/streams/{name}/records")
-    def get_records(name: str, after: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000),
+    def get_records(name: str, after: int = Query(0, ge=0, le=MAX_INT), limit: int = Query(1000, ge=1, le=5000),
                     org=Depends(auth("records:read")), s: Session = Depends(get_session)):
         st = service.get_stream(s, org, name)
         rows = service.list_records(s, st, after, limit)
@@ -406,7 +468,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return {"stream": st.name, "records": [service.export_record(r) for r in rows], "next_after": nxt}
 
     @app.get("/v1/streams/{name}/records/{seq}")
-    def get_record(name: str, seq: int, org=Depends(auth("records:read")), s: Session = Depends(get_session)):
+    def get_record(name: str, seq: int = FPath(..., ge=1, le=MAX_INT), org=Depends(auth("records:read")), s: Session = Depends(get_session)):
         st = service.get_stream(s, org, name)
         rows = service.list_records(s, st, seq - 1, 1)
         if not rows or rows[0].seq != seq:
@@ -433,12 +495,13 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return service.export_checkpoint(cp, s)
 
     @app.get("/v1/streams/{name}/proofs/inclusion")
-    def get_inclusion(name: str, seq: int = Query(..., ge=1), tree_size: int | None = Query(None, ge=1),
+    def get_inclusion(name: str, seq: int = Query(..., ge=1, le=MAX_INT),
+                      tree_size: int | None = Query(None, ge=1, le=MAX_INT),
                       org=Depends(auth("records:read")), s: Session = Depends(get_session)):
         return service.inclusion(s, service.get_stream(s, org, name), seq, tree_size)
 
     @app.get("/v1/streams/{name}/proofs/consistency")
-    def get_consistency(name: str, old: int = Query(..., ge=1), new: int = Query(..., ge=1),
+    def get_consistency(name: str, old: int = Query(..., ge=1, le=MAX_INT), new: int = Query(..., ge=1, le=MAX_INT),
                         org=Depends(auth("records:read")), s: Session = Depends(get_session)):
         try:
             return service.consistency(s, service.get_stream(s, org, name), old, new)
@@ -451,8 +514,8 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         st = service.get_stream(s, org, name)
         rows = service.list_records(s, st, 0, 10**9)
         ok, n, err = verify_stream_records(rows, keys)
-        items = [{"seq": r.seq, "received_at": json.loads(r.entry_json)["received_at"],
-                  "event": json.loads(r.entry_json)["event"]} for r in rows[:n]]
+        items = [{"seq": r.seq, "received_at": json.loads(r.entry_json)["received_at"], "org": org.slug,
+                  "stream": st.name, "event": json.loads(r.entry_json)["event"]} for r in rows[:n]]
         report = summarize(PROFILES[st.profile], items)
         cp = service.latest_checkpoint(s, st)
         report.update(stream=st.name, verified=ok, records_verified=n, records_total=len(rows), error=err,

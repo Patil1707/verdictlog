@@ -24,6 +24,7 @@ from verdictlog.models import Base
 from verdictlog.profiles import PRIOR_AUTH_V2, summarize
 from verdictlog.schema import Event
 
+O, S = "acme", "pa"   # the org and stream a reviewer's signature is bound to
 ALL = ["events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"]
 
 
@@ -52,36 +53,36 @@ def b64(data: bytes) -> str:
 def passkey_pair(rid="ph-101", **kw):
     pk = R.SoftwarePasskey(**kw)
     enr = Event.model_validate(pk.enrollment_event(rid, "physician")).payload()
-    signed = Event.model_validate(pk.sign(review(rid=rid))).payload()
+    signed = Event.model_validate(pk.sign(review(rid=rid), O, S)).payload()
     return pk, enr, signed
 
 
 # ---------------------------------------------------------------- WebAuthn checks
 def test_passkey_signature_valid_and_bound_to_the_exact_decision():
     pk, enr, signed = passkey_pair()
-    assert R.attestation_problem(signed, enr["attrs"]) is None
-    assert "challenge" in R.attestation_problem(dict(signed, outcome="approve"), enr["attrs"])
-    assert "challenge" in R.attestation_problem(dict(signed, duration_ms=1), enr["attrs"])
+    assert R.attestation_problem(signed, O, S, enr["attrs"]) is None
+    assert "challenge" in R.attestation_problem(dict(signed, outcome="approve"), O, S, enr["attrs"])
+    assert "challenge" in R.attestation_problem(dict(signed, duration_ms=1), O, S, enr["attrs"])
 
 
 def test_passkey_requires_user_verification():
     pk, enr, _ = passkey_pair()
-    no_uv = Event.model_validate(pk.sign(review(), user_verified=False)).payload()
-    assert "verif" in R.attestation_problem(no_uv, enr["attrs"])
+    no_uv = Event.model_validate(pk.sign(review(), O, S, user_verified=False)).payload()
+    assert "verif" in R.attestation_problem(no_uv, O, S, enr["attrs"])
 
 
 def test_passkey_rejects_other_site_origin_credential_and_key():
     pk, enr, signed = passkey_pair()
     a = enr["attrs"]
-    assert "RP ID" in R.attestation_problem(signed, dict(a, rp_id="evil.example"))
-    assert "origin" in R.attestation_problem(signed, dict(a, origin="https://evil.example"))
-    assert R.attestation_problem(signed, dict(a, credential_id_sha256="00" * 32))
+    assert "RP ID" in R.attestation_problem(signed, O, S, dict(a, rp_id="evil.example"))
+    assert "origin" in R.attestation_problem(signed, O, S, dict(a, origin="https://evil.example"))
+    assert R.attestation_problem(signed, O, S, dict(a, credential_id_sha256="00" * 32))
     other, other_enr, _ = passkey_pair()
-    assert R.attestation_problem(signed, other_enr["attrs"])            # someone else's enrolled passkey
+    assert R.attestation_problem(signed, O, S, other_enr["attrs"])            # someone else's enrolled passkey
     # an assertion made for a different site, even with the right key
     evil = R.SoftwarePasskey(rp_id="evil.example", origin="https://evil.example")
     evil._key, evil.credential_id = pk._key, pk.credential_id
-    assert R.attestation_problem(Event.model_validate(evil.sign(review())).payload(), a)
+    assert R.attestation_problem(Event.model_validate(evil.sign(review(), O, S)).payload(), O, S, a)
 
 
 def test_passkey_signature_tampering_inside_the_assertion():
@@ -90,10 +91,10 @@ def test_passkey_signature_tampering_inside_the_assertion():
     cd = json.loads(base64.urlsafe_b64decode(att["client_data_json"] + "=="))
     for change in ({"type": "webauthn.create"}, {"crossOrigin": True}):
         bad = dict(att, client_data_json=b64(json.dumps(dict(cd, **change)).encode()))
-        assert R.attestation_problem(dict(signed, attestation=bad), enr["attrs"])
+        assert R.attestation_problem(dict(signed, attestation=bad), O, S, enr["attrs"])
     sig = bytearray(base64.urlsafe_b64decode(att["signature"] + "=="))
     sig[-1] ^= 1
-    assert R.attestation_problem(dict(signed, attestation=dict(att, signature=b64(bytes(sig)))), enr["attrs"])
+    assert R.attestation_problem(dict(signed, attestation=dict(att, signature=b64(bytes(sig)))), O, S, enr["attrs"])
 
 
 # ---------------------------------------------------------------- through the API
@@ -101,11 +102,11 @@ def test_ledger_accepts_enrolled_passkey_and_rejects_bad_ones(tmp_path):
     c = make(tmp_path)
     pk = R.SoftwarePasskey()
     assert c.post("/v1/streams/pa/events", json=pk.enrollment_event("ph-101", "physician")).status_code == 201
-    assert c.post("/v1/streams/pa/events", json=pk.sign(review())).status_code == 201
-    tampered = dict(pk.sign(review(subject="case-2")), outcome="approve")
+    assert c.post("/v1/streams/pa/events", json=pk.sign(review(), O, S)).status_code == 201
+    tampered = dict(pk.sign(review(subject="case-2"), O, S), outcome="approve")
     r = c.post("/v1/streams/pa/events", json=tampered)
     assert r.status_code == 422 and "challenge" in r.text
-    r = c.post("/v1/streams/pa/events", json=pk.sign(review(subject="case-3"), user_verified=False))
+    r = c.post("/v1/streams/pa/events", json=pk.sign(review(subject="case-3"), O, S, user_verified=False))
     assert r.status_code == 422
 
 
@@ -124,18 +125,19 @@ def test_prepare_returns_the_exact_challenge(tmp_path):
     r = c.post("/v1/streams/pa/events/prepare", json=review())
     assert r.status_code == 200
     body = r.json()
-    assert body["challenge"] == b64(R.review_challenge(body["event"]))
+    assert body["challenge"] == b64(R.review_challenge(body["event"], O, S))
+    assert (body["org"], body["stream"]) == (O, S)
     assert c.get("/v1/streams/pa").json()["size"] == 0                     # nothing was recorded
     pk = R.SoftwarePasskey()
     c.post("/v1/streams/pa/events", json=pk.enrollment_event("ph-101", "physician"))
-    assert c.post("/v1/streams/pa/events", json=pk.sign(body["event"])).status_code == 201
+    assert c.post("/v1/streams/pa/events", json=pk.sign(body["event"], O, S)).status_code == 201
 
 
 def test_verifier_checks_passkeys_on_its_own(tmp_path):
     c = make(tmp_path)
     pk = R.SoftwarePasskey()
     c.post("/v1/streams/pa/events", json=pk.enrollment_event("ph-101", "physician"))
-    c.post("/v1/streams/pa/events", json=pk.sign(review()))
+    c.post("/v1/streams/pa/events", json=pk.sign(review(), O, S))
     recs = c.get("/v1/streams/pa/records").json()["records"]
     assert V.check_review_signatures(recs) == (True, 1, None)
     bad = json.loads(json.dumps(recs))
@@ -160,7 +162,7 @@ def events_for(jurisdiction="CA", license_state="CA", status="active", expires="
            "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"}},
           R.evidence_viewed_event("case-1", "ph-101", "physician", {"notes": "cd" * 32},
                                   occurred_at="2026-12-01T09:59:00Z"),
-          k.sign(review()),
+          k.sign(review(), O, S),
           {"type": "decision.finalized", "subject": "case-1", "outcome": "deny",
            "actor": {"type": "human", "id": "ph-101", "role": "physician"}},
           {"type": "decision.notified", "subject": "case-1", "actor": {"type": "system", "id": "mailer"}}]
@@ -168,7 +170,7 @@ def events_for(jurisdiction="CA", license_state="CA", status="active", expires="
 
 
 def findings(items):
-    rep = summarize(PRIOR_AUTH_V2, [dict(it, received_at="2026-12-01T10:00:00Z") for it in items])
+    rep = summarize(PRIOR_AUTH_V2, [dict(it, received_at="2026-12-01T10:00:00Z", org=O, stream=S) for it in items])
     return {f["rule"]: f["count"] for f in rep["findings"]}
 
 
@@ -239,4 +241,5 @@ def test_server_refuses_to_start_on_old_schema_without_auto_migrate(tmp_path):
 def test_hashing_helper_matches_spec():
     # the passkey challenge is SHA-256 over the same bytes an Ed25519 reviewer signs
     ev = Event.model_validate(review()).payload()
-    assert R.review_challenge(ev) == hashlib.sha256(R.review_signing_bytes(ev)).digest()
+    assert R.review_challenge(ev, O, S) == hashlib.sha256(R.review_signing_bytes(ev, O, S)).digest()
+    assert R.review_signing_bytes(ev, O, S).startswith(b"verdictlog.review/v2\nacme/pa\n")

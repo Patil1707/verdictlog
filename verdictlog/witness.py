@@ -6,8 +6,12 @@ Transparency monitors and Sigsum / C2SP tlog-witness):
 * The witness trusts a configured set of log public keys.
 * For each log (identified by its origin) it remembers the latest checkpoint.
 * A new checkpoint is accepted only with a consistency proof from the size the
-  witness last saw, so the log can only ever grow. Rollbacks are refused; two
-  different roots for the same size are a fork: refused and kept as evidence.
+  witness last saw, so the log can only ever grow.
+* Evidence is kept only when the log's own signatures prove misbehaviour, so
+  anyone may submit checkpoints without being able to plant false alarms:
+  - fork: two checkpoints the log signed with the same size and different roots;
+  - rollback: the log signed a smaller tree after (issued_at) a larger one.
+  Replays of older checkpoints and bad consistency proofs are just refused.
 * Accepted checkpoints get a cosignature from the witness's own key.
 
 The witness should be run by a different party than the log operator
@@ -141,18 +145,24 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
                                      "witness_size": known_size}, status_code=409)
             if known:
                 if size < known.tree_size:
-                    record_evidence(s, origin, "rollback", cp, known)
-                    raise HTTPException(409, "rollback: tree is smaller than one already witnessed")
+                    known_issued = json.loads(known.checkpoint_json)["body"].get("issued_at", "")
+                    if str(body.get("issued_at", "")) > known_issued:   # RFC 3339 UTC strings sort by time
+                        record_evidence(s, origin, "rollback", cp, known)
+                        raise HTTPException(409, "rollback: the log signed a smaller tree after a larger one")
+                    raise HTTPException(409, "stale: an older checkpoint than one already witnessed")
                 if size == known.tree_size:
                     if root != known.root_hash:
                         record_evidence(s, origin, "fork", cp, known)
                         raise HTTPException(409, "fork: different root for an already witnessed size")
                     return json.loads(known.cosignature_json)
-                proof = [bytes.fromhex(p) for p in req.consistency_proof]
+                try:
+                    proof = [bytes.fromhex(p) for p in req.consistency_proof]
+                except ValueError:
+                    raise HTTPException(422, "consistency proof must be hex") from None
                 if not merkle.verify_consistency(known.tree_size, size, bytes.fromhex(known.root_hash),
                                                  bytes.fromhex(root), proof):
-                    record_evidence(s, origin, "fork", cp, known)
-                    raise HTTPException(409, "fork: consistency proof does not verify")
+                    # Not evidence: whoever submitted it may simply have sent a wrong proof.
+                    raise HTTPException(409, "consistency proof does not verify")
             cos_body = {"v": 1, "kind": "cosignature", "origin": origin, "tree_size": size, "root_hash": root,
                         "checkpoint_hash": checkpoint_hash(body), "witnessed_at": _now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         "witness_key_id": keys.active.key_id}

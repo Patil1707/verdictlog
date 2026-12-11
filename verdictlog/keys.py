@@ -9,6 +9,7 @@ so records they signed keep verifying.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,9 @@ class _Key:
 class KeyRing:
     def __init__(self, directory: str | Path):
         self.dir = Path(directory)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix":
+            os.chmod(self.dir, 0o700)   # private keys: owner only
         self._keys: dict[str, _Key] = {}
         self._load()
         if not self._keys:
@@ -70,8 +73,12 @@ class KeyRing:
         raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         kid = key_id_for(raw)
         gen = max((k.generation for k in self._keys.values()), default=0) + 1
-        (self.dir / f"{gen:04d}-{kid}.pem").write_bytes(priv.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption())
+        # Created owner-read/write only (0600), and never over an existing file.
+        fd = os.open(self.dir / f"{gen:04d}-{kid}.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem)
         self._load()
         return kid
 

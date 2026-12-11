@@ -31,6 +31,11 @@ class Switchable:
             raise httpx.ConnectError("witness offline")
         return self.client.post(*a, **kw)
 
+    def get(self, *a, **kw):
+        if not self.up:
+            raise httpx.ConnectError("witness offline")
+        return self.client.get(*a, **kw)
+
 
 def ev(i):
     return {"type": "decision.proposed", "subject": f"case-{i}", "outcome": "deny",
@@ -115,8 +120,9 @@ def test_fork_is_refused_and_kept_as_evidence(world):
     add(w, 0, 5)
     w["c"].post("/v1/streams/pa/checkpoints", headers=w["h"])
     # an operator with the same signing key secretly runs a second, different history
+    # with the same size, so the two signed checkpoints prove the fork on their own
     _, c2, h2, _ = make_ledger(w["tmp"], "forked", w["log_keys"], w["sw"])
-    for i in range(100, 108):
+    for i in range(100, 105):
         c2.post("/v1/streams/pa/events", json=ev(i), headers=h2)
     forked = c2.post("/v1/streams/pa/checkpoints", headers=h2).json()
     assert forked["witness_status"] == "cosigned 0/1" and V.count_cosignatures(forked, w["wkeys"]) == 0
@@ -131,13 +137,60 @@ def test_rollback_and_untrusted_key_are_refused(world, tmp_path):
     add(w, 3, 6)
     w["c"].post("/v1/streams/pa/checkpoints", headers=w["h"])
     strip = lambda cp: {k: cp[k] for k in ("body", "key_id", "signature")}  # noqa: E731
+    # anyone can replay an older checkpoint: refused, but it is not evidence against the log
     r = w["wc"].post("/v1/add-checkpoint", json={"checkpoint": strip(small), "old_size": 6, "consistency_proof": []})
-    assert r.status_code == 409 and "rollback" in r.text
-    stranger = KeyRing(tmp_path / "stranger")
-    body = dict(small["body"], key_id=stranger.active.key_id)
+    assert r.status_code == 409 and "stale" in r.text
+    assert w["wc"].get("/v1/evidence").json()["evidence"] == []
+    # the log itself signing a smaller tree after a larger one is a real rollback, and is kept as evidence
     import hashlib
     from verdictlog.canonical import canonical_bytes
+    body = dict(small["body"], issued_at="2999-01-01T00:00:00.000000Z")
+    kid, sig = KeyRing(w["log_keys"]).sign(hashlib.sha256(canonical_bytes(body)).digest())
+    r = w["wc"].post("/v1/add-checkpoint", json={"checkpoint": {"body": body, "key_id": kid, "signature": sig},
+                                                 "old_size": 6, "consistency_proof": []})
+    assert r.status_code == 409 and "rollback" in r.text
+    assert [e["kind"] for e in w["wc"].get("/v1/evidence").json()["evidence"]] == ["rollback"]
+    stranger = KeyRing(tmp_path / "stranger")
+    body = dict(small["body"], key_id=stranger.active.key_id)
     kid, sig = stranger.sign(hashlib.sha256(canonical_bytes(body)).digest())
     r = w["wc"].post("/v1/add-checkpoint", json={"checkpoint": {"body": body, "key_id": kid, "signature": sig},
                                                  "old_size": 0, "consistency_proof": []})
     assert r.status_code == 403
+
+
+def test_bad_proof_from_anyone_is_refused_without_evidence(world):
+    """A genuine newer checkpoint sent with a junk proof must not frame an honest log."""
+    w = world
+    add(w, 0, 3)
+    w["c"].post("/v1/streams/pa/checkpoints", headers=w["h"])
+    w["sw"].up = False                       # keep the witness at size 3
+    add(w, 3, 7)
+    newer = w["c"].post("/v1/streams/pa/checkpoints", headers=w["h"]).json()
+    w["sw"].up = True
+    strip = {k: newer[k] for k in ("body", "key_id", "signature")}
+    r = w["wc"].post("/v1/add-checkpoint", json={"checkpoint": strip, "old_size": 3, "consistency_proof": ["00" * 32]})
+    assert r.status_code == 409
+    assert w["wc"].get("/v1/evidence").json()["evidence"] == []
+    w["app"].state.checkpoint_all()          # the ledger's own, valid proof is still accepted
+    latest = w["c"].get("/v1/streams/pa/checkpoints/latest", headers=w["h"]).json()
+    assert V.count_cosignatures(latest, w["wkeys"]) == 1
+
+
+def test_ledger_stores_only_valid_cosignatures(tmp_path):
+    """A broken or hostile witness can't make a checkpoint look cosigned, or stop the checkpointer."""
+    class Liar:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def post(self, *a, **kw):
+            return httpx.Response(200, json=self.reply)
+
+        def get(self, *a, **kw):
+            return httpx.Response(200, json={"keys": []})
+
+    for reply in ({"body": {"kind": "cosignature"}, "key_id": "zz", "signature": "nope"}, {}):
+        app, c, h, _ = make_ledger(tmp_path / str(len(reply)), "liar", tmp_path / "lk", Liar(reply))
+        c.post("/v1/streams/pa/events", json=ev(1), headers=h)
+        r = c.post("/v1/streams/pa/checkpoints", headers=h)
+        assert r.status_code == 201
+        assert r.json()["witness_status"] == "cosigned 0/1" and r.json()["cosignatures"] == []

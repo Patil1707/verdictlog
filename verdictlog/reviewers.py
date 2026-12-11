@@ -30,7 +30,11 @@ records each one in the same tamper-evident log:
     key = ReviewerKey.generate()                 # once, on the reviewer's device
     signed = key.sign({"type": "decision.reviewed", "subject": "case-8812", "outcome": "deny",
                        "occurred_at": "2026-12-11T15:04:05Z",
-                       "actor": {"type": "human", "id": "ph-101", "role": "physician"}})
+                       "actor": {"type": "human", "id": "ph-101", "role": "physician"}},
+                      org="acme-health", stream="prior-auth")
+
+The signature covers the organisation and stream too, so a signed review
+can't be replayed into another log.
 """
 from __future__ import annotations
 
@@ -47,21 +51,25 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from .canonical import canonical_bytes
 
-REVIEW_DOMAIN = b"verdictlog.review/v1\n"
+REVIEW_DOMAIN = b"verdictlog.review/v2\n"
 NPPES_URL = "https://npiregistry.cms.hhs.gov/api/"
 
 
 # ---------- signatures ----------
-def review_signing_bytes(event_payload: dict) -> bytes:
-    """What a reviewer signs: a domain prefix plus the canonical event as the
-    ledger stores it (all defaults filled in), without the attestation itself."""
+def review_signing_bytes(event_payload: dict, org: str, stream: str) -> bytes:
+    """What a reviewer signs: a domain prefix, the log it is meant for ("org/stream"),
+    then the canonical event as the ledger stores it (all defaults filled in),
+    without the attestation itself. Binding the log stops a signed review from
+    being replayed into another organisation's or stream's record."""
+    if not org or not stream or "/" in org or "/" in stream or "\n" in org + stream:
+        raise ValueError("a review signature must name the org and stream it is for")
     body = {k: v for k, v in event_payload.items() if k != "attestation"}
-    return REVIEW_DOMAIN + canonical_bytes(body)
+    return REVIEW_DOMAIN + f"{org}/{stream}\n".encode("utf-8") + canonical_bytes(body)
 
 
-def review_challenge(event_payload: dict) -> bytes:
+def review_challenge(event_payload: dict, org: str, stream: str) -> bytes:
     """The WebAuthn challenge for a review: SHA-256 of the signing bytes (32 bytes)."""
-    return hashlib.sha256(review_signing_bytes(event_payload)).digest()
+    return hashlib.sha256(review_signing_bytes(event_payload, org, stream)).digest()
 
 
 def b64url_encode(data: bytes) -> str:
@@ -97,7 +105,7 @@ def _verify_spki(spki_b64: str, signature: bytes, data: bytes) -> None:
         raise ValueError("unsupported passkey algorithm (use ES256 or EdDSA)")
 
 
-def attestation_problem(event_payload: dict, enrollment: dict | None = None) -> str | None:
+def attestation_problem(event_payload: dict, org: str, stream: str, enrollment: dict | None = None) -> str | None:
     """Why a review signature doesn't hold, or None if it does.
 
     Without `enrollment` this checks the signature and, for passkeys, the
@@ -112,7 +120,7 @@ def attestation_problem(event_payload: dict, enrollment: dict | None = None) -> 
     try:
         if att.get("alg") == "ed25519":
             Ed25519PublicKey.from_public_bytes(bytes.fromhex(att["key"])).verify(
-                bytes.fromhex(att["sig"]), review_signing_bytes(event_payload))
+                bytes.fromhex(att["sig"]), review_signing_bytes(event_payload, org, stream))
             return None
         if att.get("alg") != "webauthn":
             return "unknown signature type"
@@ -121,7 +129,7 @@ def attestation_problem(event_payload: dict, enrollment: dict | None = None) -> 
         auth_data = b64url_decode(att["authenticator_data"])
         if cd.get("type") != "webauthn.get":
             return "passkey response is not an authentication assertion"
-        if cd.get("challenge") != b64url_encode(review_challenge(event_payload)):
+        if cd.get("challenge") != b64url_encode(review_challenge(event_payload, org, stream)):
             return "passkey signed a different decision (challenge mismatch)"
         if cd.get("crossOrigin"):
             return "passkey assertion was made cross-origin"
@@ -145,8 +153,8 @@ def attestation_problem(event_payload: dict, enrollment: dict | None = None) -> 
         return "reviewer signature invalid"
 
 
-def verify_attestation(event_payload: dict, enrollment: dict | None = None) -> bool:
-    return attestation_problem(event_payload, enrollment) is None
+def verify_attestation(event_payload: dict, org: str, stream: str, enrollment: dict | None = None) -> bool:
+    return attestation_problem(event_payload, org, stream, enrollment) is None
 
 
 class ReviewerKey:
@@ -173,8 +181,9 @@ class ReviewerKey:
         return self._key.public_key().public_bytes(serialization.Encoding.Raw,
                                                    serialization.PublicFormat.Raw).hex()
 
-    def sign(self, event: dict) -> dict:
-        """Return a copy of a decision.reviewed event with this reviewer's signature.
+    def sign(self, event: dict, org: str, stream: str) -> dict:
+        """Return a copy of a decision.reviewed event with this reviewer's signature,
+        for the log `org`/`stream` only.
 
         The event must carry occurred_at, so the signature also covers when the
         reviewer decided."""
@@ -182,7 +191,7 @@ class ReviewerKey:
         if not event.get("occurred_at"):
             raise ValueError("a signed review needs occurred_at")
         clean = Event.model_validate({k: v for k, v in event.items() if k != "attestation"}).payload()
-        sig = self._key.sign(review_signing_bytes(clean))
+        sig = self._key.sign(review_signing_bytes(clean, org, stream))
         return dict(clean, attestation={"alg": "ed25519", "key": self.public_hex, "sig": sig.hex()})
 
 
@@ -209,7 +218,7 @@ class SoftwarePasskey:
         return webauthn_enrollment_event(reviewer_id, role, self.public_key_spki, "-7", self.credential_id,
                                          self.rp_id, self.origin, npi=npi, **kw)
 
-    def sign(self, event: dict, user_verified: bool = True) -> dict:
+    def sign(self, event: dict, org: str, stream: str, user_verified: bool = True) -> dict:
         from .schema import Event
         if not event.get("occurred_at"):
             raise ValueError("a signed review needs occurred_at")
@@ -217,7 +226,7 @@ class SoftwarePasskey:
         self._count += 1
         auth_data = (hashlib.sha256(self.rp_id.encode()).digest() + bytes([UP | (UV if user_verified else 0)])
                      + self._count.to_bytes(4, "big"))
-        cdj = json.dumps({"type": "webauthn.get", "challenge": b64url_encode(review_challenge(clean)),
+        cdj = json.dumps({"type": "webauthn.get", "challenge": b64url_encode(review_challenge(clean, org, stream)),
                           "origin": self.origin, "crossOrigin": False}, separators=(",", ":")).encode()
         sig = self._key.sign(auth_data + hashlib.sha256(cdj).digest(), ec.ECDSA(hashes.SHA256()))
         return dict(clean, attestation={"alg": "webauthn", "public_key": self.public_key_spki,

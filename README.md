@@ -31,7 +31,12 @@ pip install "git+https://github.com/Patil1707/verdictlog"    # soon: pip install
 verdictlog demo
 ```
 
-Your browser opens the console, already signed in, with an AI-assisted prior-authorization stream (synthetic data). You'll see:
+Your browser opens the console, already signed in, with two AI-assisted prior-authorization streams:
+
+- `prior-auth`: a short synthetic story with one of each problem planted
+- `ca-imr-cases`: **120 real California appeal cases** (health-plan denials that went to Independent Medical Review, from the [DMHC's open data](https://lab.data.ca.gov/dataset/independent-medical-review-imr-determinations-trend), CC BY). The case types and appeal outcomes are real (two in three of these denials were overturned); the AI recommendations, reviewers and review times are synthetic. See [verdictlog/demo_data/README.md](verdictlog/demo_data/README.md).
+
+You'll see:
 
 - compliance findings, such as a denial with no clinician or an 18-second "rubber stamp" review
 - each case's timeline: what the AI proposed, who reviewed it and for how long, the final decision
@@ -113,11 +118,14 @@ There is also an MCP server that gives an agent tools to log its own decisions a
 ## Verify independently
 
 ```bash
-verdictlog verify --base http://localhost:8030 --stream prior-auth --api-key vl_... \
-    --keys ledger_keys.json --witness-keys witness_keys.json --min-cosignatures 1
+verdictlog verify --base http://localhost:8030 --stream prior-auth --api-key vl_... --org acme-health \
+    --keys ledger_keys.json --witness-keys witness_keys.json --min-cosignatures 1 \
+    --state verify-state.json --witness https://witness.example
 ```
 
-This checks every record's hash, chain link and signature, the checkpoint signature and Merkle root, and the outside witness cosignatures. It fails if anything was altered or if no trusted witness cosigned.
+This checks that every record and checkpoint belongs to the org and stream you asked for, then every record's hash, chain link and signature, each reviewer's signature against their enrolled key, the checkpoint signature and Merkle root, and the outside witness cosignatures. It fails if anything was altered or if no trusted witness cosigned.
+
+A log that quietly drops its newest records is still valid on its own, so tell the verifier what it saw before: `--state` remembers the size and root of each run (the next run must extend them), and `--witness` requires everything that witness cosigned. An empty stream fails unless you pass `--allow-empty`. Network or server errors exit with code 2 and a plain message.
 
 ## Run it for real
 
@@ -149,9 +157,11 @@ Settings come from environment variables:
 | `VL_LOG_ORIGIN` | `localhost` | This deployment's public name, included in every checkpoint |
 | `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a new checkpoint |
 | `VL_WITNESS_URLS` | (none) | Comma-separated outside witnesses |
+| `VL_WITNESS_KEYS` | (none) | Witness public keys (hex, comma-separated) to check cosignatures against. Without them each witness's published key is used. Invalid cosignatures are never stored |
 | `VL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
 | `VL_RATE_LIMIT_BACKEND` | `auto` | `database` shares the limit across server processes; `auto` uses it unless on SQLite |
 | `VL_MAX_BODY_BYTES` | `2000000` | Larger requests are refused (413) before being read |
+| `VL_EXPOSE_DOCS` | `true` | Serve the interactive API docs at `/docs` |
 | `VL_AUTO_MIGRATE` | `true` | Upgrade the database schema at start-up. Set `false` in production to upgrade explicitly with `verdictlog db upgrade` after a backup; the server then refuses to start on an old schema |
 
 Database schema changes ship as Alembic migrations. `verdictlog db current` shows the schema version, `verdictlog db upgrade` applies new migrations (`--target witness` for a witness database). Databases created by version 0.1 are adopted automatically.
@@ -197,12 +207,12 @@ Laws such as California SB 1120 say only a licensed physician or other qualified
 
 ### Passkey sign-off
 
-The passkey signs a fingerprint of the exact decision: the WebAuthn challenge is `SHA-256("verdictlog.review/v1\n" + canonical decision)`. Anyone can later check the reviewer approved those exact words, with the user verified by biometric or PIN, on the enrolled site, without trusting the server.
+The passkey signs a fingerprint of the exact decision in one specific log: the WebAuthn challenge is `SHA-256("verdictlog.review/v2\n" + org + "/" + stream + "\n" + canonical decision)`. Anyone can later check the reviewer approved those exact words, for that organisation's record, with the user verified by biometric or PIN, on the enrolled site, without trusting the server.
 
 - In the console, open a stream and choose **Reviewer sign-off**: enroll a passkey, then review and sign a decision. The page recomputes the challenge itself before asking the passkey to sign.
 - From your own app: `POST /v1/streams/{name}/events/prepare` with the draft review returns the normalized event and its challenge. Recompute the challenge, show the reviewer the decision, call `navigator.credentials.get` with it, then post the event with an `attestation` of `alg: "webauthn"` (see the [spec](docs/SPEC.md)).
 
-Enrolling reviewers and recording credential checks need an API key with the `reviewers:admin` scope, so the system that writes decisions can't also vouch for who the reviewers are.
+Enrolling reviewers and recording credential checks need an API key with the `reviewers:admin` scope, so the system that writes decisions can't also vouch for who the reviewers are. The ledger refuses a signed review unless the key was enrolled for that reviewer earlier in the same stream, and refuses the same signed review twice.
 
 ### From the command line
 
@@ -222,10 +232,11 @@ vl.log("prior-auth", evidence_viewed_event("case-8812", "ph-101", "physician",
                                            {"clinical_notes": fp.digest(notes, "clinical_notes")}, duration_ms=240_000))
 vl.log("prior-auth", key.sign({"type": "decision.reviewed", "subject": "case-8812", "outcome": "deny",
                                "duration_ms": 410_000, "occurred_at": "2026-12-11T15:04:05Z",
-                               "actor": {"type": "human", "id": "ph-101", "role": "physician"}}))
+                               "actor": {"type": "human", "id": "ph-101", "role": "physician"}},
+                              org="acme-health", stream="prior-auth"))
 ```
 
-`us.prior_auth.v2` flags a denial when its clinical review is **unsigned** (or signed by a key not enrolled for that reviewer), the reviewer had **no current NPI check**, **no current licence check** (in the case's state, when the decision carries `attrs.jurisdiction`), or **opened no evidence** first. A short review is reported as a signal to look closer, not as proof of a bad review.
+`us.prior_auth.v2` only counts a clinical review that agrees with the final denial (a signed "approve" never covers a "deny"). It flags a denial when that review is **unsigned**, the reviewer had **no current NPI check**, **no current licence check** (in the case's state, when the decision carries `attrs.jurisdiction`), or **opened no evidence** first; when the denial was **finalized against the clinician's last review**; when **no review time** was recorded; and when an event was **recorded more than 48 hours after it says it happened** (a late batch, or backdating: the ledger can vouch only for when it received each event). A short review is reported as a signal to look closer, not as proof of a bad review.
 
 Limits, stated plainly:
 - Passkeys: ES256 and EdDSA are supported (RS256 is not). The signature counter isn't checked, because synced passkeys report zero. Enrollment records the key the browser reported (attestation "none"); it's vouched for by whoever holds `reviewers:admin`, not by the authenticator's maker.
@@ -235,7 +246,11 @@ Limits, stated plainly:
 ## Security
 
 - API keys are stored hashed, scoped by permission and limited per minute (shared across processes on Postgres).
-- Event fields are strictly validated; unknown fields and free text where a reference is expected are rejected.
+- Event fields are strictly validated: unknown fields, impossible dates, dates in the future and invalid Unicode are rejected, as is free text where a reference is expected.
+- Obvious personal data is refused: `attrs` named like personal fields (`patient_name`, `dob`, `address`, `phone`, `email`, `mrn`…) and email addresses, social security numbers and phone numbers in any text field. This is a guard against mistakes. It can't recognise every name, so integrations must still send only pseudonymous references and fingerprints.
+- The browser verifier fails closed (an unknown key or bad signature is a failure, not "can't check"), and you can pin the ledger's keys in it. Witness cosignatures are checked by the CLI with keys you pin, and by the ledger before it stores them.
+- The witness keeps evidence only of what the log's own signatures prove, so nobody can plant false fork or rollback alarms.
+- Signing keys are written owner-only (0600, in a 0700 folder).
 - Requests over `VL_MAX_BODY_BYTES` are refused before being read.
 - The console is served with a strict Content-Security-Policy and can't be framed.
 - Run the server behind HTTPS (a reverse proxy or your hosting provider): it doesn't terminate TLS itself.
