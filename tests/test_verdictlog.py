@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from verdictlog import guard
 from verdictlog import verifier as V  # noqa: E402
 
 from verdictlog import merkle, service  # noqa: E402
@@ -159,6 +160,7 @@ def test_tampering_is_detected_by_verifier_and_report(env):
         {"event": ai_deny("t1")}, {"event": final("t1", by="system")}, {"event": notice("t1")}]})
     c.post("/v1/streams/prior-auth/checkpoints", headers=H(k))
     with S() as s:  # insider rewrites the system denial as a human one
+        guard.remove(s.connection())  # an insider with database-owner rights can drop the guard first
         row = s.query(Record).filter(Record.seq == 2).one()
         entry = json.loads(row.entry_json)
         entry["event"]["actor"] = {"type": "human", "id": "dr-1", "role": "physician"}

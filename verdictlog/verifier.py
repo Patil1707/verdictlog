@@ -16,9 +16,23 @@ CLI:
     verdictlog verify --base http://host:8030 --stream prior-auth --api-key vl_... [--keys keys.json]
         [--org acme-health] [--state verify-state.json] [--witness https://witness.example]
 
+Keys: --keys pins the ledger's public keys ({key_id: hex}); later key changes are
+accepted only through the ledger's signed rotation statements (the old key and the
+new key both sign each change). Without --keys but with --witness, only ledger keys
+the witness was set up to trust are used. `verdictlog pin-keys` writes a keys file.
+
 Truncation: a log that drops records still verifies on its own. Use --state to
 remember the last size and root you verified (later runs must extend it), or
 --witness to require at least what an outside witness has cosigned.
+
+Receipts: a system that writes to the ledger can keep the signed record it
+gets back for each write (the Python client's `receipts=` option). Then
+
+    verdictlog verify-receipts --base http://host:8030 --api-key vl_... --receipts receipts.jsonl [--keys keys.json]
+
+checks every receipt is signed by the ledger and that the log still holds
+exactly that record. A log rewritten later, even re-signed with the ledger's
+own key, can't match receipts held outside it.
 """
 from __future__ import annotations
 
@@ -272,6 +286,99 @@ class _Fail(Exception):
     pass
 
 
+# ---- keys: pinning and signed key changes (kept apart from the server's code on purpose) ----
+def _key_id(pub_hex: str) -> str:
+    return hashlib.sha256(bytes.fromhex(pub_hex)).hexdigest()[:16]
+
+
+def _valid_keys(doc: dict) -> dict[str, str]:
+    """{key_id: public hex} from a /v1/keys reply, keeping only keys whose ID matches the key."""
+    out = {}
+    for k in doc.get("keys", []) if isinstance(doc, dict) else []:
+        try:
+            if isinstance(k, dict) and len(k["public_key"]) == 64 and _key_id(k["public_key"]) == k["key_id"]:
+                out[k["key_id"]] = k["public_key"]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def follow_rotations(trusted: dict[str, str], statements) -> tuple[dict[str, str], list[str]]:
+    """Extend pinned keys with every key that a chain of rotation statements vouches for: each statement
+    must be signed by an already accepted key (the previous one) and by the new key itself. A key that
+    signed two different successors counts as compromised, and neither successor is accepted."""
+    keys, problems, good = dict(trusted), [], []
+    for st in statements if isinstance(statements, list) else []:
+        try:
+            b = st["body"]
+            if (b.get("kind") == "key_rotation" and b.get("algorithm") == "Ed25519"
+                    and isinstance(b.get("public_key"), str) and len(b["public_key"]) == 64
+                    and b.get("key_id") == _key_id(b["public_key"]) and isinstance(b.get("previous_key_id"), str)):
+                good.append(st)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    successors: dict[str, set] = {}
+    for st in good:
+        successors.setdefault(st["body"]["previous_key_id"], set()).add(st["body"]["key_id"])
+    changed = True
+    while changed:
+        changed = False
+        for st in good:
+            b = st["body"]
+            prev, new = b["previous_key_id"], b["key_id"]
+            if prev not in keys or new in keys:
+                continue
+            d = hashlib.sha256(canonical(b)).digest()
+            if not (_sig_ok(keys[prev], d, str(st.get("signature", "")))
+                    and _sig_ok(b["public_key"], d, str(st.get("new_key_signature", "")))):
+                continue
+            if len(successors[prev]) > 1:
+                msg = f"key {prev} signed more than one successor key; none of them is accepted (key compromise?)"
+                if msg not in problems:
+                    problems.append(msg)
+                continue
+            keys[new] = b["public_key"]
+            changed = True
+    return keys, problems
+
+
+def load_keys(client, base: str, keys_path: str | None, witness_urls=()) -> tuple[dict, dict, bool]:
+    """The ledger keys to verify with, printing how they were chosen.
+    Returns (keys, {witness_url: log keys it trusts}, ok)."""
+    doc = _fetch(client, f"{base}/v1/keys")
+    served = _valid_keys(doc)
+    trust = {}
+    for url in witness_urls:
+        wdoc = _fetch(client, f"{url.rstrip('/')}/v1/keys")
+        t = wdoc.get("trusted_log_public_keys")
+        trust[url] = t if isinstance(t, dict) else None
+    ok = True
+    if keys_path:
+        pinned = json.load(open(keys_path, encoding="utf-8"))
+        for kid, pub in pinned.items():
+            if kid in served and served[kid] != pub:
+                print(f"FAILED: the server's public key {kid} is not the one you pinned (key swapped?)")
+                return pinned, trust, False
+        keys, problems = follow_rotations(pinned, doc.get("rotations", []))
+        for msg in problems:
+            print(f"FAILED: {msg}")
+            ok = False
+        extra = len(keys) - len(pinned)
+        print(f"OK: using {len(pinned)} pinned ledger key(s)"
+              + (f", plus {extra} accepted through the ledger's signed key changes" if extra else ""))
+    elif any(t for t in trust.values()):
+        keys = {k: v for k, v in served.items() if all(t is None or t.get(k) == v for t in trust.values())}
+        print(f"OK: using {len(keys)} ledger key(s) that the witness was set up to trust, not just the server's word")
+    else:
+        print("warning: using keys fetched from the server; pin them with --keys for a stronger check")
+        keys = served
+    unvouched = sorted(k for k in served if k not in keys)
+    if unvouched:
+        print(f"warning: the server also offers key(s) {', '.join(unvouched)} that nothing you trust vouches for; "
+              "anything signed with them will fail")
+    return keys, trust, ok
+
+
 def _fetch(client, url: str, **kw) -> dict:
     try:
         r = client.get(url, **kw)
@@ -297,6 +404,160 @@ def main(argv=None) -> int:
         return 2
 
 
+def main_pin(argv=None) -> int:
+    """Write (or safely update) a pinned keys file for a ledger or a witness."""
+    import httpx
+    import os
+    p = argparse.ArgumentParser(prog="verdictlog pin-keys",
+                                description="Save a ledger's or witness's public keys to pin them for later checks.")
+    p.add_argument("--base", required=True, help="the ledger (or witness) URL")
+    p.add_argument("--out", required=True, help="JSON file to write; if it exists, it is updated only through "
+                   "signed key changes from the keys already in it")
+    p.add_argument("--witness", action="append", default=[],
+                   help="keep only ledger keys this witness was set up to trust (confirms them with a second party)")
+    a = p.parse_args(argv)
+    client = httpx.Client(timeout=30)
+    try:
+        doc = _fetch(client, f"{a.base.rstrip('/')}/v1/keys")
+        served = _valid_keys(doc)
+        if os.path.exists(a.out):
+            pinned = json.load(open(a.out, encoding="utf-8"))
+            for kid, pub in pinned.items():
+                if kid in served and served[kid] != pub:
+                    print(f"FAILED: {a.base} now serves a different public key for {kid} than {a.out} holds; "
+                          "not updating")
+                    return 1
+            keys, problems = follow_rotations(pinned, doc.get("rotations", []))
+            for msg in problems:
+                print(f"FAILED: {msg}")
+            if problems:
+                return 1
+            new = sorted(set(keys) - set(pinned))
+            unvouched = sorted(set(served) - set(keys))
+            if unvouched:
+                print(f"warning: not pinning {', '.join(unvouched)}: no key in {a.out} vouches for them")
+            note = f"added {len(new)} key(s) through signed key changes" if new else "already up to date"
+        else:
+            keys = served
+            for url in a.witness:
+                t = _fetch(client, f"{url.rstrip('/')}/v1/keys").get("trusted_log_public_keys")
+                if not isinstance(t, dict):
+                    print(f"FAILED: witness {url} does not publish which ledger keys it trusts")
+                    return 1
+                keys = {k: v for k, v in keys.items() if t.get(k) == v}
+            if not keys:
+                print("FAILED: no keys to pin" + (" that the witness confirms" if a.witness else ""))
+                return 1
+            note = (f"pinned {len(keys)} key(s), confirmed by {len(a.witness)} witness(es)" if a.witness
+                    else f"pinned {len(keys)} key(s) as the server serves them today (trust on first use)")
+    except _Fail as e:
+        print(f"FAILED: {e}")
+        return 2
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(dict(sorted(keys.items())), f, indent=2)
+    print(f"OK: {note}; wrote {a.out}")
+    return 0
+
+
+def check_receipt(rec: dict, keys: dict[str, str]) -> str | None:
+    """Why a receipt is not a record the ledger signed, or None if it is."""
+    try:
+        e = rec["entry"]
+        data = canonical(e)
+        h = hashlib.sha256(data).hexdigest()
+        if h != rec["entry_hash"] or _leaf(data).hex() != rec["leaf_hash"]:
+            return "receipt content does not match its hash"
+        if e.get("key_id") != rec["key_id"]:
+            return "receipt names a different signing key than its entry"
+        if rec["key_id"] not in keys:
+            return f"signed with key {rec['key_id']}, which is not among the ledger keys you trust"
+        if not _sig_ok(keys[rec["key_id"]], bytes.fromhex(h), rec["signature"]):
+            return "ledger signature on the receipt is invalid"
+        return None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return "malformed receipt"
+
+
+def compare_receipts(receipts: list[dict], served: dict[tuple[str, str], list[dict]],
+                     keys: dict[str, str]) -> list[str]:
+    """Problems found comparing receipts with the records the log serves now ({(org, stream): records})."""
+    problems = []
+    for n, rec in enumerate(receipts, start=1):
+        bad = check_receipt(rec, keys)
+        e = rec.get("entry", {}) if isinstance(rec, dict) else {}
+        where = f"receipt {n} ({e.get('org')}/{e.get('stream')} record {e.get('seq')})"
+        if bad:
+            problems.append(f"{where}: {bad}")
+            continue
+        records = served.get((e["org"], e["stream"]), [])
+        seq = e["seq"]
+        if not isinstance(seq, int) or seq < 1 or seq > len(records):
+            problems.append(f"{where}: the ledger signed this record, but the log now has only {len(records)} "
+                            "records (records removed after the fact)")
+        elif records[seq - 1].get("entry_hash") != rec["entry_hash"]:
+            problems.append(f"{where}: the ledger signed this record, but the log now holds a different record "
+                            "at that position (history changed after the fact)")
+    return problems
+
+
+def main_receipts(argv=None) -> int:
+    import httpx
+    p = argparse.ArgumentParser(prog="verdictlog verify-receipts",
+                                description="Check that a log still holds every record the ledger signed for you.")
+    p.add_argument("--base", required=True); p.add_argument("--api-key", required=True)
+    p.add_argument("--receipts", required=True, help="JSON Lines file the client wrote (receipts=...)")
+    p.add_argument("--keys", help="JSON file of pinned ledger public keys ({key_id: hex}); default: fetch /v1/keys")
+    a = p.parse_args(argv)
+    try:
+        receipts = []
+        with open(a.receipts, encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    item = json.loads(line)
+                    receipts.append(item.get("record", item) if isinstance(item, dict) else item)
+    except (OSError, ValueError) as e:
+        print(f"FAILED: could not read {a.receipts}: {e}")
+        return 2
+    if not receipts:
+        print(f"FAILED: {a.receipts} has no receipts")
+        return 1
+    client, h = httpx.Client(timeout=60), {"Authorization": f"Bearer {a.api_key}"}
+    try:
+        keys, _, keys_ok = load_keys(client, a.base, a.keys)
+        if not keys_ok:
+            return 1
+        served: dict[tuple[str, str], list[dict]] = {}
+        for rec in receipts:
+            e = rec.get("entry", {}) if isinstance(rec, dict) else {}
+            org, stream = e.get("org"), e.get("stream")
+            if not isinstance(stream, str) or (org, stream) in served:
+                continue
+            out, after = [], 0
+            while True:
+                page = _fetch(client, f"{a.base}/v1/streams/{stream}/records", params={"after": after}, headers=h)
+                out += page.get("records", [])
+                nxt = page.get("next_after")
+                if not nxt:
+                    break
+                if not isinstance(nxt, int) or nxt <= after:
+                    raise _Fail("server paging did not move forward")
+                after = nxt
+            served[(org, stream)] = out
+    except _Fail as e:
+        print(f"FAILED: {e}")
+        return 2
+    problems = compare_receipts(receipts, served, keys)
+    for msg in problems[:50]:
+        print(f"FAILED: {msg}")
+    if len(problems) > 50:
+        print(f"... and {len(problems) - 50} more")
+    if problems:
+        print(f"FAILED: {len(problems)} of {len(receipts)} receipts don't match the log")
+        return 1
+    print(f"OK: all {len(receipts)} receipts match the log: every record the ledger signed is still there, unchanged")
+    return 0
+
+
 def _main(argv=None) -> int:
     import httpx
     p = argparse.ArgumentParser(description="Verify a Verdictlog stream independently.")
@@ -314,11 +575,9 @@ def _main(argv=None) -> int:
     a = p.parse_args(argv)
     h = {"Authorization": f"Bearer {a.api_key}"}
     client = httpx.Client(timeout=60)
-    if a.keys:
-        keys = json.load(open(a.keys, encoding="utf-8"))
-    else:
-        print("warning: using keys fetched from the server; pin them with --keys for a stronger check")
-        keys = {k["key_id"]: k["public_key"] for k in _fetch(client, f"{a.base}/v1/keys")["keys"]}
+    keys, witness_trust, keys_ok = load_keys(client, a.base, a.keys, a.witness)
+    if not keys_ok:
+        return 1
     records, after = [], 0
     while True:
         page = _fetch(client, f"{a.base}/v1/streams/{a.stream}/records", params={"after": after}, headers=h)
@@ -344,7 +603,7 @@ def _main(argv=None) -> int:
         return 1
     print(f"OK: {n_signed} reviewer signature(s) verified against enrolled reviewer keys")
     r = client.get(f"{a.base}/v1/streams/{a.stream}/checkpoints/latest", headers=h)
-    cp = None
+    cp, failed = None, False
     if r.status_code == 200:
         cp = r.json()
         good = check_checkpoint(cp, keys, org, a.stream) and check_checkpoint_matches(cp, records)
@@ -353,18 +612,35 @@ def _main(argv=None) -> int:
         if not good:
             return 1
         wkeys = json.load(open(a.witness_keys, encoding="utf-8")) if a.witness_keys else {}
+        if not wkeys and a.witness:  # same trust model as fetched ledger keys: convenient, weaker than pinning
+            for url in a.witness:
+                for k in _fetch(client, f"{url.rstrip('/')}/v1/keys").get("keys", []):
+                    if isinstance(k, dict) and isinstance(k.get("key_id"), str) and isinstance(k.get("public_key"), str):
+                        wkeys[k["key_id"]] = k["public_key"]
+            print("warning: using witness keys fetched from the witness; pin them with --witness-keys for a stronger check")
         n_cos = count_cosignatures(cp, wkeys)
         print(f"{'OK' if n_cos >= a.min_cosignatures else 'FAILED'}: {n_cos} valid witness cosignature(s) "
               f"(required {a.min_cosignatures}; {len(cp.get('cosignatures', []))} attached)")
+        # Keep going: comparing with what each witness saw says *why* a seal lacks cosignatures.
         if n_cos < a.min_cosignatures:
-            return 1
+            failed = True
     elif r.status_code == 404:
         print("note: no checkpoint yet")
         if a.min_cosignatures:
             return 1
     else:
         raise _Fail(f"checkpoint request answered {r.status_code}: {r.text[:200]}")
+    used = sorted({r["key_id"] for r in records} | ({cp["key_id"]} if cp else set()))
     for url in a.witness:
+        trusted = witness_trust.get(url)
+        if trusted is None:
+            print(f"note: witness {url} does not publish which ledger keys it trusts")
+        elif any(trusted.get(k) != keys.get(k) for k in used):
+            bad = [k for k in used if trusted.get(k) != keys.get(k)]
+            print(f"FAILED: ledger key(s) {', '.join(bad)} are not ones witness {url} was set up to trust")
+            failed = True
+        else:
+            print(f"OK: the {len(used)} ledger key(s) used are ones witness {url} trusts")
         logs = _fetch(client, f"{url.rstrip('/')}/v1/logs")["logs"]
         mine = [w for w in logs if cp and w.get("origin") == f"{cp['body'].get('log_origin')}/{org}/{a.stream}"]
         if not mine:
@@ -374,8 +650,11 @@ def _main(argv=None) -> int:
         if len(records) < wsize or root_at(records, wsize) != wroot:
             print(f"FAILED: witness {url} cosigned size {wsize}, but the log served {len(records)} records "
                   "that don't contain it (records dropped or history changed)")
-            return 1
+            failed = True
+            continue
         print(f"OK: log contains everything witness {url} cosigned (size {wsize})")
+    if failed:
+        return 1
     if a.state:
         import os
         state = json.load(open(a.state, encoding="utf-8")) if os.path.exists(a.state) else {}

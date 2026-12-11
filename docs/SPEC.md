@@ -59,6 +59,16 @@ The server wraps each event in an entry:
 
 `seq` starts at 1 and has no gaps. `prev_hash` links the entries into a hash chain.
 
+### 2.1 Receipts
+
+The response to every accepted write is the record as stored: `{"entry", "entry_hash", "leaf_hash",
+"key_id", "signature"}`. It is the ledger's signed statement that this exact entry holds position `seq` in
+that log, so the writer SHOULD keep it (the reference client writes one JSON object per line:
+`{"v":1,"kind":"receipt","base_url":...,"record":{...}}`). A receipt is valid if its `entry_hash` and
+`leaf_hash` match its canonical entry and its `signature` verifies under a trusted ledger key. If the log
+later serves a different entry at that position, or fewer records, the log was changed after the fact;
+the receipt is evidence of it, signed by the ledger itself.
+
 ## 3. Checkpoints (signed tree heads)
 
 ```json
@@ -71,6 +81,19 @@ The server wraps each event in an entry:
 - The signature is Ed25519 over SHA-256(canonical bytes of the body).
 - The log origin is `log_origin/org/stream`.
 
+### 3.1 Key changes
+
+`GET /v1/keys` returns the log's public keys and `rotations`, one statement per key change, oldest first:
+
+```json
+{"body": {"v":1,"kind":"key_rotation","algorithm":"Ed25519","previous_key_id":"<16 hex>",
+          "key_id":"<16 hex>","public_key":"<64 hex>","issued_at":"..."},
+ "signature":"<previous key, Ed25519 over SHA-256(canonical body)>",
+ "new_key_signature":"<new key, over the same digest>"}
+```
+
+`key_id` MUST be the first 16 hex characters of SHA-256 over the raw public key. A party that trusts some keys (pinned, or configured at a witness) accepts a new key only through a chain of statements from a trusted key, each verifying under both the previous and the new key. If one key signed statements for two different successors, it MUST be treated as compromised and neither successor accepted. A served key whose ID matches a pinned key but whose public key differs MUST be treated as a swapped key: a failure.
+
 ## 4. Proofs
 
 - **Inclusion:** an RFC 6962 audit path for leaf `seq-1` in a tree of size `tree_size`, verified as in RFC 9162 §2.1.3.2.
@@ -81,12 +104,13 @@ The server wraps each event in an entry:
 `POST /v1/add-checkpoint` with:
 
 ```json
-{"checkpoint": {"body": {...}, "key_id": "...", "signature": "..."}, "old_size": N, "consistency_proof": ["<hex>", ...]}
+{"checkpoint": {"body": {...}, "key_id": "...", "signature": "..."}, "old_size": N, "consistency_proof": ["<hex>", ...],
+ "key_rotations": [ ... the log's key-change statements (§3.1) ... ]}
 ```
 
 The witness:
 
-1. MUST reject checkpoints not signed by a log key it trusts (403).
+1. MUST reject checkpoints not signed by a log key it trusts (403). It MAY learn a new log key only through the submitted key-change statements (§3.1), from a key it already trusts, and SHOULD remember it. Its `GET /v1/keys` SHOULD list the log keys it trusts (`trusted_log_public_keys`), so verifiers can confirm a log's keys with a second party.
 2. MUST answer 409 `{"witness_size": M}` when `old_size` differs from the size it last cosigned for that origin. The log retries with a proof from M.
 3. MUST refuse a smaller size, the same size with a different root, and a consistency proof that does not verify. Anyone can submit checkpoints, so it MUST keep evidence only of what the log's own signatures prove: a **fork** (two checkpoints it signed with the same size and different roots) or a **rollback** (a checkpoint it signed with a smaller size and a later `issued_at` than one already witnessed). A replay of an older checkpoint ("stale") or a failing proof is refused without evidence.
 4. Otherwise it returns a cosignature:
@@ -103,6 +127,8 @@ A log SHOULD check each cosignature (pinned witness key, `checkpoint_hash`, size
 
 A verifier MUST check that every record and checkpoint names the org and stream it was asked to verify: one ledger key signs every log of a deployment, so another log's records verify on their own. It MUST treat an unknown key or a malformed signature as a failure, never as "could not check", and MUST check a checkpoint's `kind` is `checkpoint`. A shorter log is still internally valid, so to detect dropped records a verifier SHOULD remember the size and root it last verified (later runs must extend it), or compare against what an outside witness cosigned. The reference CLI does this with `--state` and `--witness`, and fails on an empty stream unless `--allow-empty` is given.
 
+Keys a verifier fetches from the log only show the log is consistent with itself. A verifier SHOULD use keys pinned earlier (following key changes per §3.1) or keys an outside witness says it trusts, and SHOULD check that every key used is one each witness trusts. A verifier that runs code served by the log (such as the log's own web console) is a convenience, not an independent check: a compromised log could serve code that skips the checks.
+
 ## 6. Privacy
 
 Events MUST NOT contain personal data. A server SHOULD refuse obvious mistakes; the reference server refuses `attrs` named like personal fields (for example `patient_name`, `dob`, `address`, `phone`, `email`, `mrn`) and email addresses, US social security numbers and phone numbers anywhere in `subject`, `actor.id`, `reasons` or `attrs`. That guard cannot recognise every name, so the obligation stays with the integration. Inputs are referenced by `HMAC-SHA256(key, value)`, computed by the client with a secret that never leaves the client. This lets the client later prove which inputs were used, while the ledger operator can't recover or guess them.
@@ -115,7 +141,7 @@ Pseudonymous fingerprints, timestamps and reviewer ids can still be sensitive in
 
 A profile restricts allowed values and defines compliance rules evaluated over verified entries. Each profile has a name, a version and a tier; each rule has a key, a title, a severity and optionally a `reference` to the law or policy it maps to. Reports include the profile version and each finding's reference.
 
-Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_auth.v2`. Profile outcome lists apply to `decision.*` events only. Further profiles ("rule packs") are separate packages loaded at start-up; see [RULE_PACKS.md](RULE_PACKS.md).
+Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_auth.v2`. Every report's summary also counts outside reviews: an `action.executed` event whose `outcome` is `overturned` or `upheld` records an appeal or independent review of the case's decision (`external_reviews`, `external_overturned`; the latest such event per case counts), and reviews the ledger timed itself (`reviews_timed_by_ledger`, `median_ledger_review_ms`, see 7.1). Profile outcome lists apply to `decision.*` events only. Further profiles ("rule packs") are separate packages loaded at start-up; see [RULE_PACKS.md](RULE_PACKS.md).
 
 `us.prior_auth.v1` is the **community baseline**: four starter checks for testing, demos and self-hosting. It is not mapped to a specific state law and is not legal advice. Production rule packs that track individual state and federal requirements as they change are maintained separately.
 - **Outcomes:** approve, deny, partial, pend.
@@ -130,8 +156,9 @@ Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_aut
   - **adverse_without_clinician**: the final decision is not by a person, or no clinical review agrees with it
   - **non_clinical_reviewer**: a non-clinician reviewed it
   - **final_contradicts_clinician**: the latest clinical review's outcome differs from the final decision
-  - **rubber_stamp**: an agreeing clinical review of an AI denial took under 60 seconds
-  - **review_time_missing**: an AI denial was finalized but no agreeing clinical review recorded `duration_ms`, so the short-review check can't run
+  - **rubber_stamp**: an agreeing clinical review of an AI denial took under 60 seconds, by the shorter of its claimed `duration_ms` and the ledger-timed review (7.1)
+  - **review_time_unsupported**: a clinical review of a denial claims a `duration_ms` more than 60 000 ms longer than the ledger-timed review (7.1)
+  - **review_time_missing**: an AI denial was finalized but no agreeing clinical review recorded `duration_ms` and the ledger couldn't time any of them, so the short-review check can't run
   - **not_notified**: finalized but the member was not notified
   - **unsigned_review**: no agreeing review is signed by a key enrolled for that reviewer before the review
   - **uncredentialed_reviewer**: no agreeing reviewer's latest earlier `npi` check is `verified` and unexpired at review time
@@ -140,3 +167,11 @@ Built-in profiles: `generic.v1` (no rules), `us.prior_auth.v1` and `us.prior_aut
   - **late_record**: an event of the case was received more than 48 hours after its own `occurred_at` (a late batch, or backdating)
 
 Findings are signals to investigate, not legal conclusions. In particular, a short review is a reason to look closer, not proof that the review was inadequate.
+
+### 7.1 Review time on the ledger's clock
+
+An event is **sent live** if it has no `occurred_at`, or if the entry's `received_at` is within 2 minutes
+of its `occurred_at`. For a `decision.reviewed` entry R by actor A on subject S, take the first earlier
+`review.evidence_viewed` entry V by A on S. If both R and V were sent live, the **ledger-timed review** is
+`R.received_at − V.received_at`. `received_at` is set and signed by the ledger, so the writer can't
+choose it; otherwise no ledger-timed review exists for R.

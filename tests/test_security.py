@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.orm import sessionmaker
 
+from verdictlog import guard
 from verdictlog import reviewers as R
 from verdictlog import service
 from verdictlog import verifier as V
@@ -55,17 +56,25 @@ def world(tmp_path):
 
 
 # ---------------------------------------------------------------- input handling
-@pytest.mark.parametrize("event", [
-    ai(attrs={"patient_name": "Maria Lopez"}),
-    ai(attrs={"note": "call 415-555-0134"}),
-    ai(attrs={"dob": "1980-02-03"}),
-    ai(reasons=["member is maria@example.com"]),
-    ai(reasons=["ssn 123-45-6789"]),
-    ai(subject="maria.lopez@example.com"),
+@pytest.mark.parametrize("event,secret", [
+    (ai(attrs={"patient_name": "Maria Lopez"}), "Maria Lopez"),
+    (ai(attrs={"note": "call 415-555-0134"}), "415-555-0134"),
+    (ai(attrs={"dob": "1980-02-03"}), "1980-02-03"),
+    (ai(reasons=["member is maria@example.com"]), "maria@example.com"),
+    (ai(reasons=["ssn 123-45-6789"]), "123-45-6789"),
+    (ai(subject="maria.lopez@example.com"), "maria.lopez@example.com"),
 ], ids=["name-field", "phone", "dob-field", "email", "ssn", "email-subject"])
-def test_obvious_personal_data_is_refused(world, event):
+def test_obvious_personal_data_is_refused(world, event, secret):
     r = world["c"].post("/v1/streams/pa/events", json=event)
     assert r.status_code == 422 and "personal" in r.text
+    # The refusal must not echo the personal data back into the caller's logs.
+    assert secret not in r.text and "input" not in r.json()["detail"][0]
+
+
+def test_validation_errors_never_echo_the_request(world):
+    r = world["c"].post("/v1/streams/pa/events", json={"type": "decision.proposed", "subject": "Maria Lopez 1980"})
+    assert r.status_code == 422 and "Maria" not in r.text
+    assert all(set(e) == {"type", "loc", "msg"} for e in r.json()["detail"])
 
 
 def test_ordinary_attributes_still_pass(world):
@@ -177,6 +186,7 @@ def test_verifier_fails_on_empty_and_truncated_logs(world, monkeypatch, capsys, 
     state = str(tmp_path / "state.json")
     assert run_verify(world, monkeypatch, "--state", state) == 0
     with world["S"]() as s:                                    # the operator quietly drops the last two records
+        guard.remove(s.connection())                           # (as the database owner, past the guard)
         s.execute(delete(Record).where(Record.seq > 2))
         s.execute(delete(Checkpoint))
         s.commit()
@@ -215,7 +225,7 @@ def test_browser_verifier_fails_closed(tmp_path):
     script = tmp_path / "t.js"
     script.write_text(r"""
 const fs = require("fs"), vm = require("vm");
-const src = fs.readFileSync(process.argv[2], "utf8");
+const src = fs.readFileSync(process.argv[2], "utf8") + "\n" + fs.readFileSync(process.argv[3], "utf8");
 const el = () => ({ addEventListener() {}, classList: { add() {}, remove() {} }, set innerHTML(v) {}, value: "" });
 const ctx = { document: { getElementById: el }, location: { hash: "", pathname: "/", search: "" }, history: { replaceState() {} },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, localStorage: { getItem: () => null },
@@ -230,10 +240,38 @@ vm.runInContext(src + "\n;globalThis.__t = { edVerify, fmtTime };", ctx);
   console.log(JSON.stringify(out));
 })();
 """, encoding="utf-8")
-    app_js = Path(__file__).resolve().parent.parent / "verdictlog" / "console" / "app.js"
-    out = json.loads(subprocess.run(["node", str(script), str(app_js)], capture_output=True, text=True, timeout=60,
+    console_dir = Path(__file__).resolve().parent.parent / "verdictlog" / "console"
+    out = json.loads(subprocess.run(["node", str(script), str(console_dir / "verify-core.js"), str(console_dir / "app.js")],
+                                    capture_output=True, text=True, timeout=60,
                                     check=True).stdout)
     if out["supported"] is None:
         pytest.skip("this Node has no Ed25519 in WebCrypto")
     assert out["supported"] is False and out["unknown"] is False and out["junkKey"] is False
     assert "<img" not in out["time"]
+
+
+def test_demo_port_picker_skips_busy_ports():
+    import socket
+
+    from verdictlog.cli import _free_port
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0)); busy.listen()
+        port = busy.getsockname()[1]
+        got = _free_port(port)
+        assert got != port and port < got < port + 50
+        assert _free_port(port, avoid={got}) not in (port, got)
+
+
+def test_report_counts_outside_reviews_and_demo_has_overrides():
+    from verdictlog.cli import _imr_demo_events
+    from verdictlog.profiles import PROFILES, summarize
+    from datetime import datetime, timezone
+    loaded = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")   # the demo loads every event at once
+    items = [{"seq": i + 1, "event": e, "org": "demo", "stream": "ca-imr-cases", "received_at": loaded}
+             for i, e in enumerate(_imr_demo_events())]
+    r = summarize(PROFILES["us.prior_auth.v2"], items)
+    assert (r["external_reviews"], r["external_overturned"]) == (120, 81)   # the real 67.5% overturn rate
+    assert r["human_overrides_of_ai"] == 8
+    assert {f["rule"]: f["count"] for f in r["findings"] if f["count"]} == {
+        "adverse_without_clinician": 2, "rubber_stamp": 2, "review_time_missing": 2,
+        "not_notified": 2, "unsigned_review": 2, "no_evidence_viewed": 2}

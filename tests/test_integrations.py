@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from verdictlog import service
 from verdictlog import verifier as V
 from verdictlog.api import create_app
-from verdictlog.client import Fingerprinter, Verdictlog
+from verdictlog.client import Fingerprinter, Verdictlog, VerdictlogError
 from verdictlog.config import Settings
 from verdictlog.db import make_engine
 from verdictlog.models import Base
@@ -214,3 +214,13 @@ def test_mcp_server_tools_log_and_verify(ledger):
     assert r3.is_error
     ev = ledger["events"]()[0]
     assert ev["type"] == "decision.proposed" and ev["actor"]["model_version"] == "2.4"
+
+
+def test_client_creates_streams_once(ledger):
+    vl = ledger["client"]()
+    first = vl.create_stream("my-agent", profile="us.prior_auth.v2")
+    again = vl.create_stream("my-agent", profile="us.prior_auth.v2")
+    assert first["name"] == again["name"] == "my-agent"
+    assert [s["name"] for s in vl.streams()].count("my-agent") == 1
+    with pytest.raises(VerdictlogError):
+        vl.create_stream("my-agent", exist_ok=False)

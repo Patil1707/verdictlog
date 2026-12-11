@@ -3,7 +3,9 @@
     verdictlog demo                      # sample data + web console in one step
     verdictlog serve [--port 8030]       # run the ledger (settings from VL_* env vars)
     verdictlog witness --trust <hex>     # run an outside witness
-    verdictlog verify --base URL --stream NAME --api-key KEY [...]
+    verdictlog verify --base URL --stream NAME --api-key KEY [--keys keys.json] [--witness URL]
+    verdictlog pin-keys --base URL --out keys.json [--witness URL]    # pin a ledger's (or witness's) keys
+    verdictlog verify-page --out verify.html                          # a verify page to open on your own computer
     verdictlog mcp-proxy --stream S -- <upstream MCP server command>   # record every tool call
     verdictlog mcp-server --stream S                                   # tools to log decisions
     verdictlog reviewer keygen --out ph-101.key                        # a reviewer's own signing key
@@ -46,11 +48,20 @@ def cmd_db(args) -> int:
     from .db import make_engine
     from . import migrate as M
     target = M.TARGETS[args.target]
+    if args.action == "app-grants":
+        from .guard import app_grants_sql
+        print(app_grants_sql(args.role), end="")
+        return 0
     url = args.database_url or (Settings.from_env().database_url if args.target == "ledger"
                                 else os.environ.get("VLW_DATABASE_URL", "sqlite:///./witness-data/witness.db"))
     engine = make_engine(url)
     if args.action == "current":
         print(f"{target.name}: at {M.current(engine, target) or 'no revision'} (latest {M.head(target)})")
+        if target is M.LEDGER:
+            from .guard import is_installed
+            g = is_installed(engine)
+            print("append-only guard: " + {True: "installed", False: "MISSING (run `verdictlog db upgrade`)",
+                                           None: "not available for this database"}[g])
         return 0
     if args.action == "upgrade":
         print(f"{target.name}: {M.ensure_schema(engine, target, auto_upgrade=True)}, now at {M.current(engine, target)}")
@@ -197,7 +208,10 @@ def _imr_demo_events(org: str = "demo", stream: str = "ca-imr-cases") -> list[di
     review's real outcome is recorded (action.executed by the state program), and an overturned denial
     becomes an approval. Twelve upheld denials (picked at random) get one synthetic problem each: short
     review, unsigned, no evidence opened, no clinician, member not notified, review time missing. Only
-    upheld denials get them because the rules look at denials, and an overturned one ends approved."""
+    upheld denials get them because the rules look at denials, and an overturned one ends approved.
+    In eight other cases (four later overturned, four upheld) the AI recommended approval and the
+    clinician denied anyway: every one of these cases was a real denial, so a human overrode the AI and
+    owns the decision."""
     import csv
     import random
     from datetime import timedelta
@@ -218,13 +232,18 @@ def _imr_demo_events(org: str = "demo", stream: str = "ca-imr-cases") -> list[di
     upheld = [i for i, r in enumerate(rows) if not r["Determination"].startswith("Overturned")]
     kinds = ["no_clinician", "short", "unsigned", "blind", "not_notified", "no_time"] * 2
     planted = dict(zip(rng.sample(upheld, min(len(kinds), len(upheld))), kinds))
+    clean = [i for i in range(len(rows)) if i not in planted]
+    over = [i for i in clean if rows[i]["Determination"].startswith("Overturned")]
+    overruled = set(rng.sample(over, 4)) | set(rng.sample([i for i in clean if i not in over], 4))
     for i, r in enumerate(rows):
         s, m = f"imr-{r['ReferenceID']}", i * 18
         rid = "ph-303" if r["TreatmentCategory"] == "Pharmacy" else ("ph-301", "ph-302", "ph-304")[i % 3]
         problem = planted.get(i)
         overturned = r["Determination"].startswith("Overturned")
-        ev.append({"type": "decision.proposed", "subject": s, "outcome": "deny", "occurred_at": ts(m),
-                   "confidence": f"0.{rng.randint(70, 97)}", "reasons": [clip(r["Type"])[:80]],
+        ai_approves = i in overruled
+        ev.append({"type": "decision.proposed", "subject": s, "outcome": "approve" if ai_approves else "deny",
+                   "occurred_at": ts(m), "confidence": f"0.{rng.randint(55, 75) if ai_approves else rng.randint(70, 97)}",
+                   "reasons": ["meets coverage criteria"] if ai_approves else [clip(r["Type"])[:80]],
                    "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
                    "policy": {"id": "UM-" + r["TreatmentCategory"].upper().replace(" ", "-").replace("&", "AND")[:30],
                               "version": "1"},
@@ -272,8 +291,16 @@ def cmd_demo(args) -> int:
     from .config import Settings
     from .keys import KeyRing
     from .models import Org
+    port = args.port if args.no_serve else _free_port(args.port)
+    wport = None if (args.no_witness or args.no_serve) else _free_port(port + 1, avoid={port})
+    witness_url = f"http://localhost:{wport}" if wport else None
+    witness_keys = KeyRing(f"{args.dir}/witness-keys") if wport else None
     settings = Settings(database_url=f"sqlite:///{args.dir}/demo.db", keys_dir=f"{args.dir}/keys",
-                        checkpoint_interval_seconds=15)
+                        checkpoint_interval_seconds=15, checkpoint_delay_seconds=1.0,
+                        self_check_interval_seconds=20, log_origin="verdictlog-demo",
+                        cors_origins=("*",),   # lets the standalone verify page, opened from a file, read the demo
+                        witness_urls=(witness_url,) if witness_url else (),
+                        witness_keys=tuple(k["public_key"] for k in witness_keys.public_keys()) if witness_keys else ())
     keys = KeyRing(settings.keys_dir)
     s = _session(settings)
     org = s.scalars(select(Org).where(Org.slug == "demo")).first()
@@ -289,28 +316,67 @@ def cmd_demo(args) -> int:
     token = service.create_api_key(s, org, ALL_SCOPES, label="demo")
     s.commit()
     s.close()
-    url = f"http://localhost:{args.port}"
+    url = f"http://localhost:{port}"
     signin = f"{url}/console/#key={token}"
+    if port != args.port:
+        print(f"\nPort {args.port} is busy, using {port}.", flush=True)
     print("\nVerdictlog demo is ready.", flush=True)
     print("  prior-auth:    a synthetic story with planted problems")
     print("  ca-imr-cases:  120 real California appeal cases (DMHC, CC BY) with synthetic reviews\n", flush=True)
     print(f"  Console:  {signin}")
     print(f"  API key:  {token}")
-    print(f"  API docs: {url}/docs\n")
-    print("The console link signs you in. Data lives in", args.dir, "\n", flush=True)
+    print(f"  API docs: {url}/docs")
+    if witness_url:
+        print(f"  Witness:  {witness_url}  (an outside witness, run locally for the demo)")
+    print("  Self-check: every 20 s the server re-verifies every log and prints an alarm here if one breaks")
+    print(f"\nThe console link signs you in. Data lives in {args.dir}", flush=True)
+    print("\nCheck a log yourself from another terminal:", flush=True)
+    wflag = f" --witness {witness_url} --min-cosignatures 1" if witness_url else ""
+    print(f"  verdictlog verify --base {url} --stream ca-imr-cases --api-key {token}{wflag}", flush=True)
+    print("Or check it the way an auditor would, from a page on your own computer:", flush=True)
+    print("  verdictlog verify-page --out verify.html      (then open verify.html in a browser)\n", flush=True)
     if args.no_serve:
         return 0
     import threading
+    import time
     import webbrowser
 
     import uvicorn
 
     from .api import create_app
+    if wport:
+        from .witness import create_witness_app
+        wapp = create_witness_app(f"sqlite:///{args.dir}/witness.db", f"{args.dir}/witness-keys",
+                                  [k["public_key"] for k in keys.public_keys()])
+        wserver = uvicorn.Server(uvicorn.Config(wapp, host="127.0.0.1", port=wport, log_level="warning"))
+        threading.Thread(target=wserver.run, daemon=True).start()
+        for _ in range(200):  # wait up to 10 s for the witness to listen
+            if wserver.started:
+                break
+            time.sleep(0.05)
     if not args.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(signin)).start()
     print("Press Ctrl+C to stop.", flush=True)
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(create_app(settings), host="127.0.0.1", port=port, log_level="warning")
     return 0
+
+
+def _free_port(start: int, avoid: set = frozenset(), tries: int = 50) -> int:
+    """The first port from start that nothing on this machine is listening on."""
+    import socket
+    for port in range(start, start + tries):
+        if port in avoid:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:  # something answers: in use
+                continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise SystemExit(f"no free port between {start} and {start + tries - 1}; pass --port")
 
 
 def _client_from_env():
@@ -466,6 +532,15 @@ def main(argv=None) -> int:
     if argv[:1] == ["verify"]:
         from .verifier import main as verify_main
         return verify_main(argv[1:])
+    if argv[:1] == ["verify-receipts"]:
+        from .verifier import main_receipts
+        return main_receipts(argv[1:])
+    if argv[:1] == ["pin-keys"]:
+        from .verifier import main_pin
+        return main_pin(argv[1:])
+    if argv[:1] == ["verify-page"]:
+        from .verifypage import main as page_main
+        return page_main(argv[1:])
 
     p = argparse.ArgumentParser(prog="verdictlog", description="Tamper-evident records of AI decisions.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -473,6 +548,7 @@ def main(argv=None) -> int:
     a.add_argument("--port", type=int, default=8030); a.add_argument("--dir", default="./verdictlog-demo")
     a.add_argument("--no-serve", action="store_true")
     a.add_argument("--no-browser", action="store_true", help="don't open the console in a browser")
+    a.add_argument("--no-witness", action="store_true", help="don't run a local outside witness")
     a = sub.add_parser("serve", help="run the ledger server")
     a.add_argument("--host", default="127.0.0.1"); a.add_argument("--port", type=int, default=8030)
     a = sub.add_parser("witness", help="run an outside witness")
@@ -482,6 +558,9 @@ def main(argv=None) -> int:
     a.add_argument("--database-url", default="sqlite:///./witness-data/witness.db")
     a.add_argument("--keys-dir", default="./witness-data/keys")
     sub.add_parser("verify", help="verify a stream independently (see verdictlog verify -h)")
+    sub.add_parser("verify-receipts", help="check the log still holds every record the ledger signed for you")
+    sub.add_parser("pin-keys", help="save a ledger's or witness's public keys for later checks")
+    sub.add_parser("verify-page", help="write a standalone verify page to open on your own computer")
     for name, help_ in (("mcp-proxy", "record every tool call an agent makes through an MCP server"),
                         ("mcp-server", "MCP tools that let an agent log its decisions and check the record")):
         a = sub.add_parser(name, help=help_)
@@ -496,7 +575,8 @@ def main(argv=None) -> int:
                            help="refuse a tool call if it cannot be recorded")
             a.add_argument("command", nargs=argparse.REMAINDER, help="-- then the upstream server command")
     a = sub.add_parser("db", help="database schema: upgrade, show the current revision, or write a new migration")
-    a.add_argument("action", choices=["upgrade", "current", "revision"])
+    a.add_argument("action", choices=["upgrade", "current", "revision", "app-grants"])
+    a.add_argument("--role", default="verdictlog_app", help="for `app-grants`: the server's database role")
     a.add_argument("--target", choices=["ledger", "witness"], default="ledger")
     a.add_argument("--database-url", help="default: VL_DATABASE_URL (ledger) or VLW_DATABASE_URL (witness)")
     a.add_argument("-m", "--message", default="schema change", help="for `revision`")

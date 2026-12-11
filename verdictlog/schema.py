@@ -135,7 +135,7 @@ class Event(BaseModel):
             try:
                 parse_timestamp(self.occurred_at)
             except ValueError:
-                raise ValueError(f"occurred_at {self.occurred_at!r} is not a real date and time") from None
+                raise ValueError("occurred_at is not a real date and time") from None
         texts = [("subject", self.subject, False), ("actor.id", self.actor.id, False)]
         texts += [(f"reasons[{i}]", r, False) for i, r in enumerate(self.reasons)]
         texts += [(k, v, True) for k, v in self.attrs.items()]

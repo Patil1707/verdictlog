@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from verdictlog import guard
 from verdictlog import verifier as V  # noqa: E402
 
 from verdictlog import service  # noqa: E402
@@ -108,6 +109,7 @@ def test_ledger_resyncs_when_witness_knows_a_later_size(world):
     add(w, 0, 5)
     w["c"].post("/v1/streams/pa/checkpoints", headers=w["h"])
     with w["S"]() as s:  # ledger forgets it was witnessed; it will send old_size=0
+        guard.remove(s.connection())  # only possible for the database owner
         s.query(Cosignature).delete()
         s.commit()
     add(w, 5, 9)
@@ -194,3 +196,32 @@ def test_ledger_stores_only_valid_cosignatures(tmp_path):
         r = c.post("/v1/streams/pa/checkpoints", headers=h)
         assert r.status_code == 201
         assert r.json()["witness_status"] == "cosigned 0/1" and r.json()["cosignatures"] == []
+
+
+def test_contradictions_are_kept_as_evidence_whatever_old_size_is_claimed(tmp_path):
+    """A rewritten log offers a re-signed checkpoint that doesn't extend what the witness cosigned. Whatever
+    old_size comes with it, the witness keeps both log-signed checkpoints as proof (rollback or fork)."""
+    import hashlib as _h
+    from verdictlog.canonical import canonical_bytes
+    log_keys = KeyRing(tmp_path / "lk")
+    wc = TestClient(create_witness_app(db_url(tmp_path, "wev"), str(tmp_path / "wk"), [log_keys.active.public_hex]))
+
+    def cp(size, root, issued):
+        body = {"v": 1, "kind": "checkpoint", "log_origin": "l", "org": "o", "stream": "s", "tree_size": size,
+                "root_hash": root, "chain_head": "c" * 64, "issued_at": issued, "key_id": log_keys.active.key_id}
+        kid, sig = log_keys.sign(_h.sha256(canonical_bytes(body)).digest())
+        return {"body": body, "key_id": kid, "signature": sig}
+
+    first = cp(5, "a" * 64, "2026-12-11T10:00:00.000000Z")
+    assert wc.post("/v1/add-checkpoint", json={"checkpoint": first, "old_size": 0}).status_code == 200
+    shrunk = cp(3, "b" * 64, "2026-12-11T11:00:00.000000Z")      # smaller tree, signed later
+    r = wc.post("/v1/add-checkpoint", json={"checkpoint": shrunk, "old_size": 0})
+    assert r.status_code == 409 and "rollback" in r.json()["detail"]
+    forked = cp(5, "c" * 64, "2026-12-11T12:00:00.000000Z")      # same size, different history
+    r = wc.post("/v1/add-checkpoint", json={"checkpoint": forked, "old_size": 0})
+    assert r.status_code == 409 and "fork" in r.json()["detail"]
+    kinds = sorted(e["kind"] for e in wc.get("/v1/evidence").json()["evidence"])
+    assert kinds == ["fork", "rollback"]
+    older = cp(3, "d" * 64, "2026-12-11T09:00:00.000000Z")       # just an old checkpoint: refused, not evidence
+    assert wc.post("/v1/add-checkpoint", json={"checkpoint": older, "old_size": 5}).status_code == 409
+    assert len(wc.get("/v1/evidence").json()["evidence"]) == 2

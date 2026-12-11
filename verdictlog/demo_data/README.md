@@ -16,7 +16,8 @@ In the demo's `ca-imr-cases` stream the **case types and appeal outcomes are rea
 else (the AI recommendations, reviewer names and keys, review times, credential checks, and the
 problems the report finds) is **synthetic**, added so the demo shows how Verdictlog works. Twelve
 upheld denials, picked at random, carry one planted problem each (the rules look at denials, and an
-overturned denial ends approved). No finding in the demo says anything about how a real health plan
+overturned denial ends approved). In eight other cases the AI recommended approval and the clinician
+denied anyway, so the demo also shows humans overruling the AI. No finding in the demo says anything about how a real health plan
 handled a real case.
 
 Source: California Department of Managed Health Care, Independent Medical Review (IMR)

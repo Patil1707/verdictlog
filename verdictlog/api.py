@@ -20,21 +20,24 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi import Path as FPath
 from pathlib import Path
 
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__, merkle, service
+from . import __version__, guard, merkle, service
 from .canonical import CanonicalError, canonical_bytes
 from .config import Settings
 from .db import make_engine
-from .keys import KeyRing, key_id_for, verify
+from .errors import clean_errors, quiet_validation_errors
+from .keys import KeyRing, follow_rotations, key_id_for, verify
 from .migrate import LEDGER, current, ensure_schema
 from .models import Org, RateCounter, Stream
 from .profiles import PROFILES, describe, summarize
 from .reviewers import b64url_encode, review_challenge, review_signing_bytes
+from .selfcheck import SelfChecker, verify_stream_records  # noqa: F401 - verify_stream_records re-exported
 
 log = logging.getLogger("verdictlog")
 MAX_INT = 2**53 - 1   # the largest sequence number / tree size the API accepts (RFC 8785 safe integer)
@@ -158,30 +161,9 @@ CONSOLE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-
 
 
 def validation_detail(e: ValidationError) -> list:
-    """Pydantic's error list for a 422. Without the offending input if that input can't be encoded
-    (a lone surrogate, say), so a bad request can't turn the error response itself into a 500."""
-    try:
-        return json.loads(e.json(include_url=False))
-    except ValueError:
-        return json.loads(e.json(include_url=False, include_input=False))
-
-
-def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None]:
-    prev = service.GENESIS
-    for i, r in enumerate(records, start=1):
-        entry = json.loads(r.entry_json)
-        if entry.get("seq") != i or r.seq != i:
-            return False, i - 1, f"record {i}: sequence gap"
-        if entry.get("prev_hash") != prev:
-            return False, i - 1, f"record {i}: chain link broken"
-        h = hashlib.sha256(canonical_bytes(entry)).hexdigest()
-        if h != r.entry_hash:
-            return False, i - 1, f"record {i}: content does not match its hash"
-        pub = keys.public_hex(r.key_id)
-        if not pub or not verify(pub, bytes.fromhex(h), r.signature):
-            return False, i - 1, f"record {i}: signature invalid"
-        prev = h
-    return True, len(records), None
+    """Pydantic's error list for a 422, reduced to type, location and message: never the input,
+    which is what was refused (often personal data) and could otherwise land in the caller's logs."""
+    return clean_errors(e.errors(include_url=False, include_input=False))
 
 
 def create_app(settings: Settings | None = None, witness_clients: dict | None = None) -> FastAPI:
@@ -192,6 +174,12 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         log.info("database schema %s (revision %s)", schema_action, current(engine, LEDGER))
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     keys = KeyRing(settings.keys_dir)
+    guarded = guard.is_installed(engine)
+    if guarded is False:
+        log.warning("the append-only guard is missing from this database: run `verdictlog db upgrade` "
+                    "(records can still be checked, but the database won't refuse edits)")
+    checker = SelfChecker(SessionLocal, keys, settings.self_check_interval_seconds, settings.alert_webhook_url,
+                          settings.alert_webhook_secret, settings.log_origin)
     backend = settings.rate_limit_backend
     if backend == "auto":
         backend = "memory" if engine.dialect.name == "sqlite" else "database"
@@ -199,20 +187,23 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                else RateLimiter(settings.rate_limit_per_minute))
 
     witness_http = witness_clients or {u: httpx.Client(base_url=u, timeout=10) for u in settings.witness_urls}
+    witness_down_until: dict[str, float] = {}   # a witness that just failed is skipped briefly, not hammered
     pinned_witness_keys = {key_id_for(bytes.fromhex(k)): k for k in settings.witness_keys}
     learned_witness_keys: dict[str, dict[str, str]] = {}
     if witness_http and settings.log_origin == "localhost":
         log.warning("VL_LOG_ORIGIN is 'localhost': set it to this deployment's public name so its checkpoints "
                     "can't be confused with another deployment's at a shared witness")
 
-    def witness_keys_for(url: str, client) -> dict[str, str]:
-        """Keys a cosignature from `url` may be signed with: the pinned ones, else the witness's own published keys."""
-        if pinned_witness_keys:
-            return pinned_witness_keys
-        if url not in learned_witness_keys:
-            r = client.get("/v1/keys")
-            learned_witness_keys[url] = {k["key_id"]: k["public_key"] for k in r.json()["keys"]
-                                         if key_id_for(bytes.fromhex(k["public_key"])) == k["key_id"]}
+    def witness_keys_for(url: str, client, refresh: bool = False) -> dict[str, str]:
+        """Keys a cosignature from `url` may be signed with: the pinned ones plus any the witness's signed
+        key changes vouch for; with nothing pinned, the witness's own published keys."""
+        if url not in learned_witness_keys or refresh:
+            data = client.get("/v1/keys").json()
+            if pinned_witness_keys:
+                learned_witness_keys[url] = follow_rotations(pinned_witness_keys, data.get("rotations", []))[0]
+            else:
+                learned_witness_keys[url] = {k["key_id"]: k["public_key"] for k in data["keys"]
+                                             if key_id_for(bytes.fromhex(k["public_key"])) == k["key_id"]}
         return learned_witness_keys[url]
 
     def cosignature_problem(url: str, client, export: dict, cos) -> str | None:
@@ -228,7 +219,8 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                 return "cosignature is for a different checkpoint"
             if not isinstance(cb.get("witnessed_at"), str) or not _TS.match(cb["witnessed_at"]):
                 return "cosignature has a malformed witnessed_at"
-            pub = witness_keys_for(url, client).get(cos["key_id"])
+            pub = (witness_keys_for(url, client).get(cos["key_id"])
+                   or witness_keys_for(url, client, refresh=True).get(cos["key_id"]))   # the witness may have rotated
             if not pub:
                 return "cosignature key is not a known key of this witness"
             if not verify(pub, hashlib.sha256(canonical_bytes(cb)).digest(), cos["signature"]):
@@ -237,8 +229,9 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         except (KeyError, TypeError, ValueError, AttributeError) as e:
             return f"malformed cosignature ({type(e).__name__})"
 
-    def witness_checkpoint(s: Session, st: Stream, cp) -> None:
-        """Ask every configured witness to cosign `cp`; record results. Never raises."""
+    def witness_checkpoint(s: Session, st: Stream, cp, background: bool = False) -> None:
+        """Ask every configured witness to cosign `cp`; record results. Never raises. In background runs a
+        witness that failed in the last 30 seconds is skipped, so frequent checkpoints don't hammer it."""
         if not witness_http:
             return
         export = service.export_checkpoint(cp)
@@ -248,13 +241,16 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
             if service.has_cosignature(s, cp, url):
                 got += 1
                 continue
+            if background and witness_down_until.get(url, 0) > time.monotonic():
+                continue
             old = service.last_witnessed_size(s, st, url)
             try:
                 for _ in range(2):  # second try uses the size the witness reports
                     proof = [] if old in (0, cp.tree_size) else [
                         p.hex() for p in merkle.consistency_proof(old, service.leaves_for(s, st, cp.tree_size))]
                     r = client.post("/v1/add-checkpoint",
-                                    json={"checkpoint": export, "old_size": old, "consistency_proof": proof})
+                                    json={"checkpoint": export, "old_size": old, "consistency_proof": proof,
+                                          "key_rotations": keys.rotations()})
                     if r.status_code == 409 and "witness_size" in r.json():
                         old = int(r.json()["witness_size"])
                         if old > cp.tree_size:
@@ -271,13 +267,15 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                     service.add_cosignature(s, cp, url, cos)
                     got += 1
                 else:
+                    witness_down_until[url] = time.monotonic() + 30   # background runs wait before asking again
                     log.error("witness %s refused checkpoint %s: %s %s", url, cp.tree_size, r.status_code, r.text[:300])
             except Exception as e:  # noqa: BLE001 - one bad witness must not stop the others or the checkpointer
+                witness_down_until[url] = time.monotonic() + 30
                 log.warning("witness %s failed: %s: %s", url, type(e).__name__, e)
         cp.witness_status = f"cosigned {got}/{len(witness_http)}"
         s.commit()
 
-    def checkpoint_all() -> int:
+    def checkpoint_all(background: bool = False) -> int:
         """Checkpoint every stream with new records, then (re)try witnesses on each latest checkpoint."""
         made = 0
         with SessionLocal() as s:
@@ -288,33 +286,63 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                     made += cp is not None
                     latest = cp or service.latest_checkpoint(s, st)
                     if latest and witness_http and not latest.witness_status.startswith(f"cosigned {len(witness_http)}/"):
-                        witness_checkpoint(s, st, latest)
+                        witness_checkpoint(s, st, latest, background)
                 except Exception:  # keep checkpointing the other streams
                     s.rollback()
                     log.exception("checkpoint of stream %s failed", st.id)
         return made
 
+    wake_checkpointer = {"fn": None}   # set while the background checkpointer runs
+
+    def records_written() -> None:
+        """New records: checkpoint them (and ask the witnesses) within checkpoint_delay_seconds,
+        instead of waiting for the next interval."""
+        fn = wake_checkpointer["fn"]
+        if fn:
+            fn()
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
-        task = None
+        tasks = []
         if settings.checkpoint_interval_seconds > 0:
-            async def loop():
-                while True:
-                    await asyncio.sleep(settings.checkpoint_interval_seconds)
+            loop_ref, woken = asyncio.get_running_loop(), asyncio.Event()
+            wake_checkpointer["fn"] = lambda: loop_ref.call_soon_threadsafe(woken.set)
+
+            async def checkpoint_loop():
+                while True:  # first run at start-up, so pending witness cosignatures don't wait an interval
                     try:
-                        await asyncio.to_thread(checkpoint_all)
+                        await asyncio.to_thread(checkpoint_all, True)
                     except Exception:  # keep the loop alive; errors are logged
                         log.exception("checkpoint run failed")
-            task = asyncio.create_task(loop())
+                    try:
+                        await asyncio.wait_for(woken.wait(), timeout=settings.checkpoint_interval_seconds)
+                        await asyncio.sleep(max(0.0, settings.checkpoint_delay_seconds))  # gather a burst of writes
+                    except asyncio.TimeoutError:
+                        pass
+                    woken.clear()
+            tasks.append(asyncio.create_task(checkpoint_loop()))
+        if settings.self_check_interval_seconds > 0:
+            async def self_check_loop():
+                while True:
+                    try:
+                        await asyncio.to_thread(checker.run)
+                    except Exception:  # keep the loop alive; errors are logged
+                        log.exception("self-check run failed")
+                    await asyncio.sleep(settings.self_check_interval_seconds)
+            tasks.append(asyncio.create_task(self_check_loop()))
         yield
-        if task:
-            task.cancel()
+        wake_checkpointer["fn"] = None
+        for t in tasks:
+            t.cancel()
         engine.dispose()
 
     docs = {} if settings.expose_docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Verdictlog", version=__version__, lifespan=lifespan,
                   description="Tamper-evident, independently verifiable records of AI decisions.", **docs)
+    quiet_validation_errors(app)
     app.state.checkpoint_all = checkpoint_all
+    app.state.self_checker = checker
+    app.state.keys = keys            # the signing key ring (tests rotate it in place)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -330,6 +358,10 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return response
 
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+    if settings.cors_origins:
+        # Read-only and bearer-key only (no cookies), so another origin learns nothing without the key.
+        app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET"],
+                           allow_headers=["Authorization"], allow_credentials=False)
 
     @app.exception_handler(service.NotFound)
     async def _nf(_, e):
@@ -395,11 +427,12 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
     # ---------- public ----------
     @app.get("/healthz")
     def healthz():
-        return {"ok": True, "version": __version__}
+        """Liveness, plus the self-check verdict (ok, failed or unchecked) for monitoring to alert on."""
+        return {"ok": True, "version": __version__, "integrity": checker.overall()}
 
     @app.get("/v1/keys")
     def public_keys():
-        return {"keys": keys.public_keys()}
+        return {"keys": keys.public_keys(), "rotations": keys.rotations()}
 
     @app.get("/v1/profiles")
     def profiles():
@@ -448,6 +481,8 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         org, key = found
         require_admin_for(key, [event])
         [(rec, created)] = append_or_422(s, org, name, [event], [idempotency_key])
+        if created:
+            records_written()
         return JSONResponse(service.export_record(rec), status_code=201 if created else 200)
 
     @app.post("/v1/streams/{name}/events/batch", status_code=201)
@@ -458,6 +493,8 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         if len(body.events) > settings.max_batch:
             raise HTTPException(413, f"at most {settings.max_batch} events per batch")
         res = append_or_422(s, org, name, [i.event for i in body.events], [i.idempotency_key for i in body.events])
+        if any(c for _, c in res):
+            records_written()
         return {"records": [dict(service.export_record(r), created=c) for r, c in res]}
 
     @app.get("/v1/streams/{name}/records")
@@ -508,6 +545,22 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
             return service.consistency(s, service.get_stream(s, org, name), old, new)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+
+    # ---------- self-check ----------
+    def integrity_body(org) -> dict:
+        return {"self_check_interval_seconds": settings.self_check_interval_seconds,
+                "append_only_guard": guard.is_installed(engine), "streams": checker.for_org(org.slug)}
+
+    @app.get("/v1/integrity")
+    def get_integrity(org=Depends(auth("records:read"))):
+        """The latest self-check of each of this org's streams."""
+        return integrity_body(org)
+
+    @app.post("/v1/integrity/check")
+    def run_integrity_check(org=Depends(auth("records:read"))):
+        """Re-verify this org's streams now (alerts fire as they would on the schedule)."""
+        checker.run(org_id=org.id)
+        return integrity_body(org)
 
     # ---------- report ----------
     @app.get("/v1/streams/{name}/report")

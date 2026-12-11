@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="referrer" content="no-referrer">
+<title>Verdictlog standalone verifier</title>
+<style>__STYLE__</style>
+</head>
+<body>
+<main>
+  <h1>Verdictlog standalone verifier <span class="ver">__VERSION__</span></h1>
+  <p class="lede">Checks a Verdictlog ledger <strong>from this file on your own computer</strong>. None of this page's code comes
+  from the ledger: it downloads only data (records, keys, checkpoints) and does every check here. Pin the ledger's keys,
+  or let the outside witness confirm them, so the ledger can't vouch for itself.</p>
+  <form id="form" class="card" autocomplete="off">
+    <div class="grid">
+      <label>Ledger URL<input id="base" required placeholder="https://ledger.example.com" value="http://localhost:8030"></label>
+      <label>Stream<input id="stream" required placeholder="prior-auth"></label>
+      <label>API key (records:read)<input id="apikey" type="password" required placeholder="vl_…"></label>
+      <label>Outside witness URL(s), optional<input id="witness" placeholder="https://witness.example.org"></label>
+      <label>Minimum witness cosignatures<input id="mincos" type="number" min="0" max="10" value="0"></label>
+    </div>
+    <details>
+      <summary>Pinned keys (recommended for audits)</summary>
+      <div class="grid">
+        <label>Ledger keys JSON <input type="file" id="ledgerKeysFile" accept=".json,application/json">
+          <textarea id="ledgerKeys" rows="4" placeholder='{"key_id": "public key hex"} from verdictlog pin-keys, or saved from this page'></textarea></label>
+        <label>Witness keys JSON <input type="file" id="witnessKeysFile" accept=".json,application/json">
+          <textarea id="witnessKeys" rows="4" placeholder='{"key_id": "public key hex"}'></textarea></label>
+      </div>
+    </details>
+    <div class="row"><button id="run" type="submit">Verify</button><span id="stat" class="hint"></span></div>
+    <div class="progress"><div id="bar"></div></div>
+  </form>
+  <div id="verdict" class="verdict hidden"></div>
+  <ul id="res" class="checks"></ul>
+  <div id="saves" class="row"></div>
+  <p class="hint">The ledger must allow this page to read it: set <span class="mono">VL_CORS_ORIGINS</span> on the ledger
+  (<span class="mono">*</span> for a page opened from a file). Witnesses allow it by default. Your API key is sent only to the ledger URL above.</p>
+</main>
+<script>__SCRIPT__</script>
+</body>
+</html>

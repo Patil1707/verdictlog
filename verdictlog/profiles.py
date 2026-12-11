@@ -82,7 +82,8 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
             continue
         s = subjects.setdefault(ev["subject"], {"subject": ev["subject"], "events": [], "proposed": None,
                                                 "reviews": [], "review_items": [], "views": [],
-                                                "final": None, "notified": False, "ctx": ctx})
+                                                "final": None, "notified": False, "external_review": None,
+                                                "ctx": ctx})
         s["events"].append(item)
         if t == "decision.proposed" and ev["actor"]["type"] == "ai":
             s["proposed"] = ev
@@ -95,13 +96,27 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
             s["final"] = ev
         elif t == "decision.notified":
             s["notified"] = True
+        elif t == "action.executed" and ev.get("outcome") in EXTERNAL_REVIEW_OUTCOMES:
+            s["external_review"] = ev["outcome"]
     return subjects
+
+
+# An action.executed event with one of these outcomes records an outside review of the decision,
+# such as an appeal or a state independent medical review.
+EXTERNAL_REVIEW_OUTCOMES = ("overturned", "upheld")
 
 
 # ---------- US prior authorization ----------
 PA_CLINICAL = {"physician", "nurse", "pharmacist", "psychologist", "dentist"}
 RUBBER_STAMP_MS = 60_000
 LATE_RECORD = timedelta(hours=48)   # an event recorded this long after it says it happened is flagged
+# Review time the ledger saw for itself. An event counts as "sent live" when the ledger received it within
+# LIVE_WINDOW of the time it says it happened (or it gives no time of its own). For a clinical review whose
+# reviewer's evidence view and review were both sent live, the gap between the two received_at times is
+# measured on the ledger's clock, which the integration can't set. A claimed duration_ms longer than that
+# by more than CLAIM_TOLERANCE is flagged.
+LIVE_WINDOW = timedelta(minutes=2)
+CLAIM_TOLERANCE_MS = 60_000
 
 
 def is_adverse(s):
@@ -144,6 +159,35 @@ def _parse_ts(value: str | None):
 
 def _clinical_review_items(s):
     return [it for it in s["review_items"] if it["event"]["actor"].get("role") in PA_CLINICAL]
+
+
+def _sent_live(item) -> bool:
+    received = _parse_ts(item.get("received_at"))
+    if received is None:
+        return False
+    if not item["event"].get("occurred_at"):
+        return True                       # no time of its own: the ledger's receipt time is the time
+    happened = _parse_ts(item["event"]["occurred_at"])
+    return happened is not None and abs(received - happened) <= LIVE_WINDOW
+
+
+def ledger_review_ms(item, s) -> int | None:
+    """Milliseconds between the ledger receiving this reviewer's first evidence view of the case and
+    receiving their review, both sent live; None when the ledger can't time the review itself."""
+    if not _sent_live(item):
+        return None
+    who = item["event"]["actor"]["id"]
+    views = [v for v in s["views"] if v["seq"] < item["seq"] and v["event"]["actor"]["id"] == who]
+    if not views or not _sent_live(views[0]):
+        return None
+    start, end = _parse_ts(views[0]["received_at"]), _parse_ts(item["received_at"])
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
+def _review_ms(item, s) -> int | None:
+    """The shorter of the claimed review time and the time the ledger measured (whichever exist)."""
+    known = [ms for ms in (item["event"].get("duration_ms"), ledger_review_ms(item, s)) if ms is not None]
+    return min(known) if known else None
 
 
 def _signed_by_enrolled_key(item, ctx) -> bool:
@@ -196,8 +240,16 @@ def _viewed_evidence_first(item, s) -> bool:
 def _short_clinical_review(s):
     if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] in ("deny", "partial")):
         return False
-    return any(it["event"]["outcome"] == s["proposed"]["outcome"] and it["event"].get("duration_ms") is not None
-               and it["event"]["duration_ms"] < RUBBER_STAMP_MS for it in _clinical_review_items(s))
+    return any(it["event"]["outcome"] == s["proposed"]["outcome"] and (ms := _review_ms(it, s)) is not None
+               and ms < RUBBER_STAMP_MS for it in _clinical_review_items(s))
+
+
+def _claimed_time_unsupported(s):
+    for it in _clinical_review_items(s) if is_adverse(s) else []:
+        claimed, measured = it["event"].get("duration_ms"), ledger_review_ms(it, s)
+        if claimed is not None and measured is not None and claimed > measured + CLAIM_TOLERANCE_MS:
+            return True
+    return False
 
 
 def _adverse_clinical(s):
@@ -221,7 +273,8 @@ def _review_time_missing(s):
     if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] == s["final"]["outcome"]):
         return False
     items = _adverse_clinical(s)
-    return bool(items) and all(it["event"].get("duration_ms") is None for it in items)
+    return bool(items) and all(it["event"].get("duration_ms") is None and ledger_review_ms(it, s) is None
+                               for it in items)
 
 
 def _late_record(s):
@@ -286,10 +339,17 @@ PRIOR_AUTH_V2 = Profile(
              _final_contradicts_clinician, description="The latest clinical review said something other than "
                                                        "the final decision (for example the clinician approved)."),
         Rule("rubber_stamp", "Short review: clinician agreed with an AI denial in under 60 seconds", "medium",
-             _short_clinical_review, description="A short review is a signal to look closer, not proof the review "
-                                        "was inadequate."),
+             _short_clinical_review, description="Uses the shorter of the claimed review time and the time the "
+                                                 "ledger measured. A short review is a signal to look closer, not "
+                                                 "proof the review was inadequate."),
+        Rule("review_time_unsupported", "Claimed review time is longer than the ledger observed", "high",
+             _claimed_time_unsupported, description="The review's duration_ms is more than a minute longer than "
+                                                    "the time between the ledger receiving the reviewer's first "
+                                                    "evidence view and their review (both sent live). The "
+                                                    "ledger's clock can't be set by the integration."),
         Rule("review_time_missing", "Review time not recorded for a denial's clinical review", "low",
-             _review_time_missing, description="Without duration_ms the short-review check can't run."),
+             _review_time_missing, description="No duration_ms, and the ledger couldn't time the review itself "
+                                               "(evidence view and review not sent live)."),
         PRIOR_AUTH.rules[3],
         Rule("unsigned_review", "Denial's clinical review not signed by the reviewer's enrolled key", "high",
              _unsigned_review, description="Without the reviewer's own signature the record shows the system "
@@ -361,6 +421,8 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
     signed = sum(1 for s in subjects.values() for it in s["review_items"]
                  if _signed_by_enrolled_key(it, s["ctx"]))
     review_ms = [r["duration_ms"] for s in subjects.values() for r in s["reviews"] if r.get("duration_ms") is not None]
+    ledger_ms = [ms for s in subjects.values() for it in _clinical_review_items(s)
+                 if (ms := ledger_review_ms(it, s)) is not None]
     overrides = sum(1 for s in subjects.values() if s["proposed"] and s["reviews"]
                     and s["reviews"][-1]["outcome"] != s["proposed"]["outcome"])
     versions = Counter(f'{s["proposed"]["actor"]["model"]} {s["proposed"]["actor"]["model_version"]}'
@@ -378,10 +440,14 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
         "adverse_ai_involved": sum(1 for s in adverse if s["proposed"]),
         "human_overrides_of_ai": overrides,
         "median_review_ms": int(median(review_ms)) if review_ms else None,
+        "reviews_timed_by_ledger": len(ledger_ms),
+        "median_ledger_review_ms": int(median(ledger_ms)) if ledger_ms else None,
         "model_versions": dict(versions),
         "reviews": sum(len(s["reviews"]) for s in subjects.values()),
         "signed_reviews": signed,
         "enrolled_reviewers": len(next(iter(subjects.values()))["ctx"]["keys"]) if subjects else 0,
+        "external_reviews": sum(1 for s in subjects.values() if s["external_review"]),
+        "external_overturned": sum(1 for s in subjects.values() if s["external_review"] == "overturned"),
         "findings": findings,
     }
 

@@ -1,7 +1,9 @@
-/* Verdictlog console. Plain JS, no build step.
+/* Verdictlog console. Plain JS, no build step. Checks come from verify-core.js.
  * The API key stays in this tab's sessionStorage and is sent only to this server.
- * Verification (hashes, chain, Ed25519 signatures, RFC 6962 Merkle proofs) runs here,
- * in the browser, so the server does not have to be trusted. */
+ * The Verify tab re-checks every record in the browser. It is a quick check for the team:
+ * this page's code comes from the ledger it checks, so a compromised server could serve a
+ * page that lies. Independent checks use the standalone page (`verdictlog verify-page`)
+ * or the command-line verifier, with pinned keys. */
 "use strict";
 
 const $app = document.getElementById("app");
@@ -19,16 +21,30 @@ const state = { key: sessionStorage.getItem("vl_key") || "", records: {}, report
 // ---------- helpers ----------
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtTime = (s) => (typeof s === "string" && s ? esc(s.replace("T", " ").slice(0, 19)) + " UTC" : "");
-const mins = (ms) => (ms == null ? "—" : (ms / 60000).toFixed(1) + " min");
+const mins = (ms) => (ms == null ? "—" : ms < 60000 ? Math.round(ms / 1000) + " s" : (ms / 60000).toFixed(1) + " min");
 const short = (h, n = 12) => (h ? h.slice(0, n) + "…" : "—");
 const outcomePill = (o) => !o ? "" : `<span class="pill ${o === "deny" || o === "partial" ? "bad" : o === "approve" ? "good" : "muted"}">${esc(o)}</span>`;
 const sevPill = (s) => `<span class="pill ${s === "high" ? "bad" : s === "medium" ? "warn" : "muted"}">${esc(s)}</span>`;
+
+// The server's reason for a refusal: a sentence, or a list of field problems (FastAPI validation errors).
+function problemText(detail) {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return "";
+  return detail.map((d) => {
+    const field = (d.loc || []).filter((x) => x !== "body").join(".");
+    const msg = String(d.msg || "").replace(/^Value error, /, "");
+    return field ? `${field}: ${msg}` : msg;
+  }).join("; ");
+}
+
+const ID_RE = /^[A-Za-z0-9._:\/@-]{1,128}$/;
+const ID_HINT = "letters, numbers and . _ : / @ - only, no spaces (for example dr-lee)";
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { Authorization: `Bearer ${state.key}`, ...(opts.headers || {}) } });
   if (r.status === 401) { signOut(); throw new Error("API key rejected"); }
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${r.status}`);
+  if (!r.ok) throw new Error(problemText(body.detail) || `HTTP ${r.status}`);
   return body;
 }
 
@@ -51,165 +67,34 @@ function signOut() {
 }
 $signout.addEventListener("click", signOut);
 
-// ---------- crypto (independent of the server) ----------
-const enc = new TextEncoder();
-const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
-const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-const concat = (...parts) => { const n = parts.reduce((a, p) => a + p.length, 0); const o = new Uint8Array(n); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
-
-function canonical(v) {
-  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
-  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
-  if (typeof v === "number" && !Number.isInteger(v)) throw new Error("float in canonical data");
-  return JSON.stringify(v);
-}
-const leafHash = (entryBytes) => sha256(concat(new Uint8Array([0]), entryBytes));
-const nodeHash = (l, r) => sha256(concat(new Uint8Array([1]), l, r));
-const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
-async function merkleRoot(leaves) {
-  if (!leaves.length) return sha256(new Uint8Array());
-  let level = leaves;
-  while (level.length > 1) {
-    const next = [];
-    for (let i = 0; i + 1 < level.length; i += 2) next.push(await nodeHash(level[i], level[i + 1]));
-    if (level.length % 2) next.push(level[level.length - 1]);
-    level = next;
-  }
-  return level[0];
-}
-
-async function verifyInclusion(index, size, leaf, proof, root) {
-  if (index < 0 || index >= size) return false;
-  let fn = index, sn = size - 1, r = leaf;
-  for (const p of proof) {
-    if (sn === 0) return false;
-    if (fn & 1 || fn === sn) {
-      r = await nodeHash(p, r);
-      while (!(fn & 1) && fn !== 0) { fn >>= 1; sn >>= 1; }
-    } else r = await nodeHash(r, p);
-    fn >>= 1; sn >>= 1;
-  }
-  return sn === 0 && eq(r, root);
-}
-
-// ---------- reviewer signatures (see verdictlog/reviewers.py) ----------
-const REVIEW_DOMAIN = "verdictlog.review/v2\n";
-const b64d = (t) => { t = t.replace(/-/g, "+").replace(/_/g, "/"); t += "=".repeat((4 - (t.length % 4)) % 4); return Uint8Array.from(atob(t), (c) => c.charCodeAt(0)); };
-const b64e = (b) => { b = new Uint8Array(b); let t = ""; for (const x of b) t += String.fromCharCode(x); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
-const reviewBody = (ev) => Object.fromEntries(Object.entries(ev).filter(([k]) => k !== "attestation"));
-// What a reviewer signs: domain, the log it is for ("org/stream"), then the canonical event.
-const reviewInput = (body, org, stream) => enc.encode(`${REVIEW_DOMAIN}${org}/${stream}\n` + canonical(body));
-const reviewChallenge = async (ev, org, stream) => b64e(await sha256(reviewInput(reviewBody(ev), org, stream)));
-
-// ECDSA signatures from authenticators are ASN.1 DER; WebCrypto wants raw r||s.
-function derToRaw(der) {
-  let i = 2;
-  if (der[0] !== 0x30) throw new Error("not DER");
-  if (der[1] & 0x80) i += der[1] & 0x7f;
-  const int = () => {
-    if (der[i++] !== 2) throw new Error("not DER");
-    const len = der[i++]; let v = der.slice(i, i + len); i += len;
-    while (v.length > 32 && v[0] === 0) v = v.slice(1);
-    if (v.length > 32) throw new Error("bad integer");
-    const o = new Uint8Array(32); o.set(v, 32 - v.length); return o;
-  };
-  const r = int(), sv = int();
-  return concat(r, sv);
-}
-
-// W3C WebAuthn assertion checks against one enrollment. true / false / null (browser can't check).
-async function passkeyOk(att, body, enr, org, stream) {
-  try {
-    const cdj = b64d(att.client_data_json), cd = JSON.parse(new TextDecoder().decode(cdj)), ad = b64d(att.authenticator_data);
-    const challenge = b64e(await sha256(reviewInput(body, org, stream)));
-    if (cd.type !== "webauthn.get" || cd.challenge !== challenge || cd.crossOrigin) return false;
-    if (ad.length < 37 || !(ad[32] & 0x01) || !(ad[32] & 0x04)) return false;
-    if (!eq(ad.slice(0, 32), await sha256(enc.encode(enr.rp_id || ""))) || cd.origin !== enr.origin) return false;
-    if (hex(await sha256(b64d(att.credential_id))) !== enr.credential_id_sha256) return false;
-    const data = concat(ad, await sha256(cdj)), sig = b64d(att.signature), spki = b64d(att.public_key);
-    if (String(enr.webauthn_alg) === "-8") {
-      if (!(await ed25519Support())) return null;
-      try {
-        const k = await crypto.subtle.importKey("spki", spki, { name: "Ed25519" }, false, ["verify"]);
-        return await crypto.subtle.verify({ name: "Ed25519" }, k, sig, data);
-      } catch { return false; }
-    }
-    const k = await crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, k, derToRaw(sig), data);
-  } catch { return false; }
-}
-
-// Check one signed review against what was enrolled for its reviewer before it.
-async function checkReviewSig(ev, enrollments, org, stream) {
-  const att = ev.attestation;
-  if (!att) return undefined;
-  if (att.alg === "ed25519") {
-    const ok = await edVerify(att.key, reviewInput(reviewBody(ev), org, stream), att.sig);
-    return ok === null ? null : ok && enrollments.some((a) => a.public_key === att.key);
-  }
-  if (att.alg === "webauthn") {
-    const results = [];
-    for (const a of enrollments.filter((a) => a.webauthn_public_key === att.public_key)) results.push(await passkeyOk(att, reviewBody(ev), a, org, stream));
-    return results.includes(true) ? true : results.includes(null) ? null : false;
-  }
-  return false;
-}
-
-// Walk the records in order: a review signature only counts if its key was enrolled for that reviewer earlier.
-async function reviewSigStatus(recs) {
-  const enrolled = {}, status = {};
-  for (const r of recs) {
-    const e = r.entry.event;
-    if (e.type === "reviewer.enrolled") { (enrolled[e.subject] ||= []).push(e.attrs || {}); continue; }
-    if (!e.attestation) continue;
-    status[r.entry.seq] = await checkReviewSig(e, enrolled[e.actor.id] || [], r.entry.org, r.entry.stream);
-  }
-  return status;
-}
-
-// Whether this browser can check Ed25519 at all: probed once with a known-good key (RFC 8032 test 1).
-let ed25519Supported = null;
-async function ed25519Support() {
-  if (ed25519Supported === null) {
-    try {
-      await crypto.subtle.importKey("raw", unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
-        { name: "Ed25519" }, false, ["verify"]);
-      ed25519Supported = true;
-    } catch { ed25519Supported = false; }
-  }
-  return ed25519Supported;
-}
-// true / false, or null only when the browser has no Ed25519. A missing or malformed key or
-// signature is a failure, never "can't check" (that would let forged data pass).
-async function edVerify(pubHex, msg, sigHex) {
-  if (!(await ed25519Support())) return null;
-  if (typeof pubHex !== "string" || !/^[0-9a-f]{64}$/.test(pubHex)) return false;
-  if (typeof sigHex !== "string" || !/^[0-9a-f]{128}$/.test(sigHex)) return false;
-  try {
-    const key = await crypto.subtle.importKey("raw", unhex(pubHex), { name: "Ed25519" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "Ed25519" }, key, unhex(sigHex), msg);
-  } catch { return false; }
-}
-
-// Ledger public keys. Pinned keys (kept in this browser) are used if present; otherwise the server's,
-// which only proves the server is consistent with itself.
+// Ledger public keys. Pinned keys (kept in this browser) are used if present, extended only through the
+// ledger's signed key changes; otherwise the server's, which only proves the server is consistent with itself.
 const PIN_STORE = "vl_pinned_keys";
 const pinnedKeys = () => { try { return JSON.parse(localStorage.getItem(PIN_STORE) || "{}"); } catch { return {}; } };
 async function ledgerKeys() {
-  const served = Object.fromEntries((await api("/v1/keys")).keys.map((k) => [k.key_id, k.public_key]));
+  const doc = await api("/v1/keys");
+  const served = Object.fromEntries(doc.keys.map((k) => [k.key_id, k.public_key]));
   const pinned = pinnedKeys();
   if (Object.keys(pinned).length) {
-    const changed = Object.keys(served).filter((k) => pinned[k] !== served[k]);
-    return { keys: pinned, pinned: true, served, changed };
+    const swapped = Object.keys(pinned).filter((k) => k in served && served[k] !== pinned[k]);
+    const { keys, problems } = await followRotations(pinned, doc.rotations || []);
+    const added = Object.keys(keys).filter((k) => !(k in pinned));
+    if (added.length && !swapped.length && !problems.length) localStorage.setItem(PIN_STORE, JSON.stringify(keys));
+    const unvouched = Object.keys(served).filter((k) => !(k in keys));
+    return { keys: swapped.length ? {} : keys, pinned: true, served, swapped, added, unvouched, problems };
   }
-  return { keys: served, pinned: false, served, changed: [] };
+  return { keys: served, pinned: false, served, swapped: [], added: [], unvouched: [], problems: [] };
 }
 function keyLine(line, k) {
   if (k.pinned) {
-    line(k.changed.length ? null : true, `Using ${Object.keys(k.keys).length} ledger key(s) pinned in this browser` +
-      (k.changed.length ? `; the server now also offers key(s) you have not pinned: <span class="mono">${k.changed.map(esc).join(", ")}</span>` : ""));
+    if (k.swapped.length) {
+      line(false, `<strong>Key swapped.</strong> The server's key(s) <span class="mono">${k.swapped.map(esc).join(", ")}</span> are not the ones pinned in this browser`);
+      return;
+    }
+    for (const p of k.problems) line(false, esc(p));
+    line(k.unvouched.length ? null : true, `Using ${Object.keys(k.keys).length} ledger key(s) pinned in this browser` +
+      (k.added.length ? `, including ${k.added.length} new key(s) accepted through the ledger's signed key change` : "") +
+      (k.unvouched.length ? `; the server also offers key(s) nothing pinned vouches for: <span class="mono">${k.unvouched.map(esc).join(", ")}</span>. Anything they signed fails below` : ""));
   } else {
     line(null, `Using ${Object.keys(k.keys).length} ledger key(s) fetched from this server, not pinned. This shows the server is consistent with itself; <button class="ghost" type="button" id="pin">Pin these keys</button> to detect a server that later swaps them`);
     const b = document.getElementById("pin");
@@ -274,8 +159,13 @@ async function report(name, fresh) {
 
 async function viewOverview(name) {
   crumbs([["Streams", "#/"], [name]]);
-  const [stream, rep] = await Promise.all([api(`/v1/streams/${encodeURIComponent(name)}`), report(name, true)]);
+  const [stream, rep, integ] = await Promise.all([api(`/v1/streams/${encodeURIComponent(name)}`), report(name, true),
+    api("/v1/integrity").catch(() => null)]);
   const r = rep.body.report, cp = r.checkpoint;
+  const self = integ?.streams?.find((x) => x.stream === name);
+  const selfLine = !integ ? "" : self ? (self.status === "ok"
+      ? ` The server also re-checks itself${integ.self_check_interval_seconds ? ` every ${integ.self_check_interval_seconds} s` : ""}: last passed ${fmtTime(self.checked_at)}.`
+      : "") : " The server's self-check hasn't run on this log yet.";
   const cos = cp?.cosignatures || [];
   const n = encodeURIComponent(name);
   $app.innerHTML = `
@@ -283,14 +173,18 @@ async function viewOverview(name) {
   <p class="sub"><span class="pill info">${esc(stream.profile)}</span> &nbsp;${stream.size} records · head <span class="mono">${short(stream.head_hash, 16)}</span></p>
   ${tabs(name, "overview")}
   ${r.verified
-    ? `<div class="banner good"><span class="ic">✓</span><div><strong>Server check passed for all ${r.records_verified} records.</strong> Don't take the server's word for it: <a href="#/s/${n}/verify">verify in your browser</a>.</div></div>`
+    ? `<div class="banner good"><span class="ic">✓</span><div><strong>Server check passed for all ${r.records_verified} records.</strong>${selfLine} Don't take the server's word for it: <a href="#/s/${n}/verify">re-check in this browser</a>, and for an independent check use the standalone verify page or the command-line verifier.</div></div>`
     : `<div class="banner bad"><span class="ic">✗</span><div><strong>Integrity failure:</strong> ${esc(r.error)}. Records after #${r.records_verified} cannot be trusted.</div></div>`}
+  ${self && self.status === "failed" ? `<div class="banner bad"><span class="ic">!</span><div><strong>Self-check alarm</strong> (${fmtTime(self.checked_at)}): ${esc(self.error)}</div></div>` : ""}
+  ${integ && integ.append_only_guard === false ? `<div class="banner warn"><span class="ic">!</span><div><strong>The database's append-only guard is missing.</strong> Changes to sealed records are still detected, but the database no longer refuses them. Run <span class="mono">verdictlog db upgrade</span>.</div></div>` : ""}
+  ${r.external_reviews ? `<div class="banner info"><span class="ic">⚖</span><div><strong>${r.external_overturned} of ${r.external_reviews} decisions (${Math.round(100 * r.external_overturned / r.external_reviews)}%) were overturned on outside review</strong>, such as an appeal or independent medical review. The original decision was found wrong, which is why proof of who decided, and how carefully, matters.</div></div>` : ""}
   <div class="grid">
     <div class="tile"><div class="v">${r.subjects}</div><div class="l">cases (subjects)</div></div>
     <div class="tile"><div class="v">${r.finalized}</div><div class="l">final decisions</div></div>
     <div class="tile"><div class="v">${r.adverse}</div><div class="l">denials / partial (${r.adverse_ai_involved} AI-involved)</div></div>
     <div class="tile"><div class="v">${r.human_overrides_of_ai}</div><div class="l">humans overrode the AI</div></div>
-    <div class="tile"><div class="v">${mins(r.median_review_ms)}</div><div class="l">median human review</div></div>
+    <div class="tile"><div class="v">${mins(r.median_review_ms)}</div><div class="l">median human review (as claimed)</div></div>
+    ${r.reviews_timed_by_ledger ? `<div class="tile"><div class="v">${mins(r.median_ledger_review_ms)}</div><div class="l">median review timed by the ledger's clock (${r.reviews_timed_by_ledger})</div></div>` : ""}
     ${r.reviews ? `<div class="tile"><div class="v">${r.signed_reviews} / ${r.reviews}</div><div class="l">reviews signed by the reviewer</div></div>` : ""}
   </div>
   <div class="two">
@@ -368,7 +262,40 @@ async function viewSubject(name, subject) {
   const events = recs.filter((r) => r.entry.event.subject === subject);
   const flags = rep.body.report.findings.filter((f) => f.subjects.includes(subject));
   const sigs = await reviewSigStatus(recs);
-  const label = (t) => ({ "review.evidence_viewed": "opened evidence" }[t] || t.replace("decision.", ""));
+  const label = (e) => e.type === "action.executed" && (e.outcome === "overturned" || e.outcome === "upheld") ? "outside review"
+    : ({ "review.evidence_viewed": "opened evidence", "action.executed": "action done", "action.requested": "action requested",
+         "reviewer.enrolled": "reviewer enrolled", "credential.verified": "credential checked" }[e.type] || e.type.replace("decision.", ""));
+  // When the step happened (occurred_at); when Verdictlog received it shows on hover, and in the text if it came
+  // over 48 hours late (the late_record rule's limit).
+  const when = (r) => {
+    const e = r.entry.event, lag = e.occurred_at ? Date.parse(r.entry.received_at) - Date.parse(e.occurred_at) : 0;
+    return `<span title="recorded ${fmtTime(r.entry.received_at)}">${fmtTime(e.occurred_at || r.entry.received_at)}</span>` +
+      (lag > 48 * 3600000 ? ` · <span class="pill bad">recorded late: ${fmtTime(r.entry.received_at)}</span>` : "");
+  };
+  const ai = events.map((r) => r.entry.event).find((e) => e.type === "decision.proposed" && e.actor.type === "ai");
+  const lastReview = events.map((r) => r.entry.event).filter((e) => e.type === "decision.reviewed").pop();
+  const overrode = ai && lastReview && ai.outcome !== lastReview.outcome;
+  const DETAIL = { diagnosis: "Diagnosis", diagnosis_detail: "Diagnosis detail", treatment: "Treatment",
+    treatment_detail: "Treatment detail", case_type: "Case type", review_type: "Review type", jurisdiction: "State",
+    report_year: "Year", source: "Source", source_ref: "Source reference" };
+  const details = Object.entries((ai || events[0]?.entry.event || {}).attrs || {})
+    .filter(([, v]) => typeof v === "string" || typeof v === "number")
+    .sort(([a], [b]) => { const o = Object.keys(DETAIL), i = (k) => (o.includes(k) ? o.indexOf(k) : o.length); return i(a) - i(b); });
+  // Review time on the ledger's own clock: from receiving this reviewer's first evidence view to receiving the
+  // review, when both were sent live (within 2 minutes of the time they give). Same rule as the server's report.
+  const live = (r) => !r.entry.event.occurred_at || Math.abs(Date.parse(r.entry.received_at) - Date.parse(r.entry.event.occurred_at)) <= 120000;
+  const ledgerMs = (r) => {
+    const v = events.find((x) => x.entry.seq < r.entry.seq && x.entry.event.type === "review.evidence_viewed" && x.entry.event.actor.id === r.entry.event.actor.id);
+    return v && live(v) && live(r) ? Math.max(0, Date.parse(r.entry.received_at) - Date.parse(v.entry.received_at)) : null;
+  };
+  const timedText = (r) => {
+    const e = r.entry.event;
+    if (e.type !== "decision.reviewed") return "";
+    const m = ledgerMs(r);
+    if (m === null) return "";
+    const bad = e.duration_ms != null && e.duration_ms > m + 60000;
+    return ` · <span class="pill ${bad ? "bad" : "good"}">ledger timed ${mins(m)}</span>${bad ? ` <span class="pill bad">claimed time not supported</span>` : ""}`;
+  };
   const sigText = (r) => {
     const e = r.entry.event;
     if (e.type !== "decision.reviewed") return "";
@@ -379,14 +306,15 @@ async function viewSubject(name, subject) {
   };
   $app.innerHTML = `
   <h1>Case ${esc(subject)}</h1>
-  <p class="sub">${events.length} records · ${flags.length ? flags.map((f) => `${sevPill(f.severity)} ${esc(f.title)}`).join(" &nbsp;") : `<span class="pill good">no findings</span>`}</p>
+  <p class="sub">${events.length} records · ${flags.length ? flags.map((f) => `${sevPill(f.severity)} ${esc(f.title)}`).join(" &nbsp;") : `<span class="pill good">no findings</span>`}${overrode ? ` &nbsp;<span class="pill info">human overrode the AI</span>` : ""}</p>
+  ${details.length ? `<div class="card"><h2>Case details</h2><dl class="kv">${details.map(([k, v]) => `<dt>${esc(DETAIL[k] || k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>` : ""}
   <div class="card"><h2>What happened, in order</h2>
   <ul class="timeline">${events.map((r) => { const e = r.entry.event; return `<li>
     <span class="dot ${esc(e.actor.type)}"></span>
-    <div class="when">#${r.entry.seq} · ${fmtTime(r.entry.received_at)}</div>
-    <div><strong>${esc(label(e.type))}</strong> ${e.type === "review.evidence_viewed" ? "" : outcomePill(e.outcome)} by ${actorText(e.actor)}
+    <div class="when">#${r.entry.seq} · ${when(r)}</div>
+    <div><strong>${esc(label(e))}</strong> ${e.type === "review.evidence_viewed" ? "" : outcomePill(e.outcome)} by ${actorText(e.actor)}
       ${e.type === "review.evidence_viewed" ? ` · ${Object.keys(e.evidence || {}).map(esc).join(", ")}${e.duration_ms != null ? ` for ${mins(e.duration_ms)}` : ""}`
-        : e.duration_ms != null ? ` · reviewed for ${mins(e.duration_ms)}` : ""}${e.confidence ? ` · confidence ${esc(e.confidence)}` : ""}${sigText(r)}</div>
+        : e.duration_ms != null ? ` · reviewed for ${mins(e.duration_ms)}` : ""}${timedText(r)}${e.confidence ? ` · confidence ${esc(e.confidence)}` : ""}${sigText(r)}${overrode && e === lastReview ? ` · <span class="pill info">overrode the AI's ${esc(ai.outcome)}</span>` : ""}</div>
     ${e.policy ? `<div class="hint">Policy ${esc(e.policy.id)} v${esc(e.policy.version)}${e.reasons?.length ? " · " + e.reasons.map(esc).join(", ") : ""}</div>` : ""}
     <div class="hint"><a href="#/s/${n}/r/${r.entry.seq}">record</a> · <span class="mono">${short(r.entry_hash, 20)}</span></div></li>`; }).join("")}</ul></div>`;
 }
@@ -439,13 +367,14 @@ async function viewVerify(name) {
   crumbs([["Streams", "#/"], [name, `#/s/${n}`], ["Verify"]]);
   $app.innerHTML = `
   <h1>${esc(name)}</h1>${tabs(name, "verify")}
-  <div class="banner info"><span class="ic">ⓘ</span><div>This re-checks <strong>every</strong> record in your browser: hashes, chain links, signatures, reviewer signatures and the Merkle root of the latest signed checkpoint. It relies on the server only for the ledger's public keys, until you pin them here. Outside witness cosignatures are checked by the command-line verifier, with witness keys you trust.</div></div>
+  <div class="banner info"><span class="ic">ⓘ</span><div>A <strong>quick check for your team</strong>: it re-checks every record in this browser (hashes, chain links, signatures, reviewer signatures and the Merkle root of the latest signed checkpoint). Pin the keys to catch a server that later swaps them.<br><strong>It is not an independent audit:</strong> this page's code comes from the same server it checks, so a compromised server could serve a page that lies. Auditors should use the standalone verify page (<span class="mono">verdictlog verify-page</span>, opened from their own computer) or the command-line verifier, with pinned keys and the outside witness.</div></div>
   <div class="card">
     <div class="row"><button id="run" type="button">Verify in this browser</button><span class="hint" id="stat"></span></div>
     <div class="progress"><div id="bar"></div></div>
     <ul class="checks" id="res"></ul>
-    <p class="hint" style="margin-top:14px">For audits, also run the command-line verifier with keys you pin yourself:<br>
-    <span class="mono">verdictlog verify --base ${esc(location.origin)} --stream ${esc(name)} --api-key … --witness-keys witness.json --min-cosignatures 1</span></p>
+    <p class="hint" style="margin-top:14px">For audits, pin the keys once, confirmed by the witness, then verify with them:<br>
+    <span class="mono">verdictlog pin-keys --base ${esc(location.origin)} --out ledger-keys.json --witness &lt;witness URL&gt;</span><br>
+    <span class="mono">verdictlog verify --base ${esc(location.origin)} --stream ${esc(name)} --api-key … --keys ledger-keys.json --witness &lt;witness URL&gt; --min-cosignatures 1</span></p>
   </div>`;
   document.getElementById("run").addEventListener("click", async (ev) => {
     ev.target.disabled = true;
@@ -459,27 +388,10 @@ async function viewVerify(name) {
       state.records[name] = recs;
       if (!recs.length) { line(false, "The stream has no records"); stat.textContent = "failed"; return; }
       const org = recs[0].entry.org;
-      let prev = "0".repeat(64), bad = null, sigUnchecked = false;
-      const leaves = [];
-      for (let i = 0; i < recs.length; i++) {
-        const r = recs[i], e = r.entry, bytes = enc.encode(canonical(e));
-        const h = await sha256(bytes);
-        const leaf = await leafHash(bytes);
-        leaves.push(leaf);
-        if (e.org !== org || e.stream !== name) bad = `record ${i + 1}: belongs to ${e.org}/${e.stream}, not ${org}/${name}`;
-        else if (e.seq !== i + 1) bad = `record ${i + 1}: sequence gap`;
-        else if (e.prev_hash !== prev) bad = `record ${i + 1}: chain link broken`;
-        else if (hex(h) !== r.entry_hash) bad = `record ${i + 1}: content does not match its hash (altered)`;
-        else if (hex(leaf) !== r.leaf_hash) bad = `record ${i + 1}: Merkle leaf mismatch`;
-        else {
-          const ok = await edVerify(keys[r.key_id], h, r.signature);
-          if (ok === false) bad = `record ${i + 1}: signature invalid or unknown key`;
-          if (ok === null) sigUnchecked = true;
-        }
-        if (bad) break;
-        prev = r.entry_hash;
-        if (i % 25 === 0) { bar.style.width = `${Math.round((100 * i) / recs.length)}%`; stat.textContent = `checked ${i + 1} of ${recs.length}`; await new Promise((ok) => setTimeout(ok)); }
-      }
+      const { bad, sigUnchecked, leaves } = await checkRecords(recs, keys, org, name, async (i, n) => {
+        bar.style.width = `${Math.round((100 * i) / n)}%`; stat.textContent = `checked ${i} of ${n}`;
+        await new Promise((ok) => setTimeout(ok));
+      });
       bar.style.width = "100%";
       if (bad) { line(false, `<strong>Tampering detected.</strong> ${esc(bad)}`); stat.textContent = "failed"; return; }
       line(true, `All ${recs.length} records of ${esc(org)}/${esc(name)}: content hashes and chain links intact`);
@@ -493,15 +405,11 @@ async function viewVerify(name) {
       let cp = null;
       try { cp = await api(`/v1/streams/${n}/checkpoints/latest`); } catch { /* none yet */ }
       if (!cp) { line(null, "No checkpoint yet"); stat.textContent = "done"; return; }
-      const b = cp.body, size = b.tree_size;
-      const forUs = b.kind === "checkpoint" && b.org === org && b.stream === name && b.key_id === cp.key_id && Number.isInteger(size) && size >= 1;
-      const cpSig = forUs ? await edVerify(keys[cp.key_id], await sha256(enc.encode(canonical(b))), cp.signature) : false;
-      line(cpSig, forUs ? `Checkpoint (size ${size}) signed by ledger key ${esc(cp.key_id)}` : "Checkpoint is not a signed checkpoint of this stream");
-      const root = forUs && size <= leaves.length ? await merkleRoot(leaves.slice(0, size)) : null;
-      line(!!root && hex(root) === b.root_hash && recs[size - 1]?.entry_hash === b.chain_head,
-        `Merkle root recomputed here matches the signed checkpoint <span class="mono">${short(esc(b.root_hash), 16)}</span>`);
+      const b = cp.body, c = await checkCheckpoint(cp, keys, recs, leaves, org, name);
+      line(c.sigOk, c.forUs ? `Checkpoint (size ${b.tree_size}) signed by ledger key ${esc(cp.key_id)}` : "Checkpoint is not a signed checkpoint of this stream");
+      line(c.rootOk, `Merkle root recomputed here matches the signed checkpoint <span class="mono">${short(esc(b.root_hash), 16)}</span>`);
       const cos = cp.cosignatures || [];
-      line(null, cos.length ? `${cos.length} outside witness cosignature(s) attached; not checked here. Check them with witness keys you trust: <span class="mono">verdictlog verify --witness-keys …</span>` : "No outside witness cosignatures yet");
+      line(null, cos.length ? `${cos.length} outside witness cosignature(s) attached; not checked here. The standalone verify page and the command-line verifier check them against the witness` : "No outside witness cosignatures yet");
       stat.textContent = "done";
     } catch (e) { line(false, esc(e.message)); stat.textContent = "error"; }
   });
@@ -526,13 +434,13 @@ async function viewSignoff(name) {
   const roleOpts = PK_ROLES.map((r) => `<option>${r}</option>`).join("");
   $app.innerHTML = `
   <h1>${esc(name)}</h1>${tabs(name, "signoff")}
-  <div class="banner info"><span class="ic">ⓘ</span><div>A reviewer signs their decision with a <strong>passkey</strong> (Face ID, Windows Hello, a security key). The passkey signs a fingerprint of the exact decision, so anyone can later check that this reviewer approved these exact words, without trusting this server.</div></div>
+  <div class="banner info"><span class="ic">ⓘ</span><div>A reviewer signs their decision with a <strong>passkey</strong> (Face ID, Windows Hello, a security key). The passkey signs a fingerprint of the exact decision, so anyone can later check, with the verifier, that this reviewer approved these exact words. The server can't make or change that signature.</div></div>
   ${supported ? "" : `<div class="banner bad"><span class="ic">!</span><div>This browser does not support passkeys.</div></div>`}
   <div class="card">
     <h2>1. Enroll a reviewer's passkey</h2>
     <p class="hint">Done once per reviewer by credentialing staff. Needs an API key with the <span class="mono">reviewers:admin</span> scope.</p>
     <div class="form">
-      <label>Reviewer ID <input type="text" id="en-id" placeholder="ph-301" maxlength="64"></label>
+      <label>Reviewer ID <input type="text" id="en-id" placeholder="dr-lee" maxlength="64" autocomplete="off"><span class="hint">A short code for this person: no spaces</span></label>
       <label>Role <select id="en-role">${roleOpts}</select></label>
       <label>NPI (optional) <input type="text" id="en-npi" maxlength="10" inputmode="numeric"></label>
     </div>
@@ -540,15 +448,15 @@ async function viewSignoff(name) {
     <p class="hint" id="en-out"></p>
   </div>
   <div class="card">
-    <h2>2. Sign a review decision</h2>
+    <h2>2. Review a case and sign the decision</h2>
+    <p class="hint">Opening the case is recorded as it happens. From then on the ledger times the review on its own clock, so nobody can type in a longer review than really took place.</p>
     <div class="form">
       <label>Case <input type="text" id="sg-case" placeholder="case-1001" maxlength="128"></label>
       <label>Reviewer ID <input type="text" id="sg-id" placeholder="ph-301" maxlength="64"></label>
       <label>Role <select id="sg-role">${roleOpts}</select></label>
-      <label>Decision <select id="sg-out"><option>approve</option><option>deny</option><option>modify</option><option>pend</option></select></label>
-      <label>Time reviewing (minutes) <input type="text" id="sg-min" value="5" inputmode="numeric" maxlength="4"></label>
     </div>
-    <button id="prepare" type="button" ${supported ? "" : "disabled"}>Review what will be signed</button>
+    <button id="open-case" type="button" ${supported ? "" : "disabled"}>Open the case and start the review</button>
+    <div id="sg-case-view"></div>
     <div id="sg-preview"></div>
     <p class="hint" id="sg-out-msg"></p>
   </div>`;
@@ -559,6 +467,7 @@ async function viewSignoff(name) {
   document.getElementById("enroll").addEventListener("click", async (ev) => {
     const rid = val("en-id"), role = val("en-role"), npi = val("en-npi");
     if (!rid) return say("en-out", "Enter a reviewer ID.", true);
+    if (!ID_RE.test(rid)) return say("en-out", `Reviewer ID: use ${ID_HINT}.`, true);
     ev.target.disabled = true;
     try {
       const cred = await navigator.credentials.create({ publicKey: {
@@ -584,11 +493,45 @@ async function viewSignoff(name) {
     ev.target.disabled = false;
   });
 
-  document.getElementById("prepare").addEventListener("click", async (ev) => {
-    const subject = val("sg-case"), rid = val("sg-id"), mins = parseInt(val("sg-min"), 10);
-    if (!subject || !rid || !(mins >= 0)) return say("sg-out-msg", "Enter the case, reviewer ID and minutes.", true);
-    const draft = { type: "decision.reviewed", subject, outcome: val("sg-out"), duration_ms: mins * 60000,
-      occurred_at: new Date().toISOString(), actor: { type: "human", id: rid, role: val("sg-role") } };
+  document.getElementById("open-case").addEventListener("click", async (ev) => {
+    const subject = val("sg-case"), rid = val("sg-id"), role = val("sg-role");
+    if (!subject || !rid) return say("sg-out-msg", "Enter the case and reviewer ID.", true);
+    if (!ID_RE.test(subject) || !ID_RE.test(rid)) return say("sg-out-msg", `Case and reviewer ID: use ${ID_HINT}.`, true);
+    ev.target.disabled = true;
+    try {
+      const recs = await allRecords(name);
+      const caseRecs = recs.filter((r) => r.entry.event.subject === subject);
+      if (!caseRecs.length) throw new Error(`there is no case ${subject} in this log`);
+      const aiRec = caseRecs.find((r) => r.entry.event.type === "decision.proposed" && r.entry.event.actor.type === "ai") || caseRecs[0];
+      const ai = aiRec.entry.event;
+      // Record that the reviewer opened the case: what they opened is the AI recommendation record, by its hash.
+      const opened = await api(`/v1/streams/${n}/events`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "review.evidence_viewed", subject, occurred_at: new Date().toISOString(),
+          actor: { type: "human", id: rid, role }, evidence: { ai_recommendation: aiRec.entry_hash } }) });
+      delete state.records[name]; state.reports[name] = null;
+      const startedAt = Date.now();
+      const details = Object.entries(ai.attrs || {}).filter(([, v]) => typeof v === "string" || typeof v === "number").slice(0, 8);
+      document.getElementById("sg-case-view").innerHTML = `<div class="banner info"><span class="ic">⏱</span><div>Case opened and recorded as <a href="#/s/${n}/r/${opened.entry.seq}">record #${opened.entry.seq}</a>. Reviewing for <strong id="sg-timer">0:00</strong></div></div>
+        <dl class="kv"><dt>AI recommends</dt><dd>${outcomePill(ai.outcome)}${ai.confidence ? ` · confidence ${esc(ai.confidence)}` : ""}${ai.reasons?.length ? ` · ${ai.reasons.map(esc).join(", ")}` : ""}</dd>
+        ${details.map(([k, v]) => `<dt>${esc(k.replace(/_/g, " "))}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+        <div class="form"><label>Your decision <select id="sg-out"><option>deny</option><option>approve</option><option>partial</option><option>pend</option></select></label></div>
+        <button id="prepare" type="button">Review what will be signed</button>`;
+      const tick = setInterval(() => {
+        const el = document.getElementById("sg-timer");
+        if (!el) return clearInterval(tick);
+        const sec = Math.floor((Date.now() - startedAt) / 1000);
+        el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+      }, 1000);
+      say("sg-out-msg", "");
+      document.getElementById("prepare").addEventListener("click", () =>
+        prepareAndSign(subject, rid, role, val("sg-out"), Date.now() - startedAt));
+    } catch (e) { say("sg-out-msg", esc(e.message || e), true); }
+    ev.target.disabled = false;
+  });
+
+  async function prepareAndSign(subject, rid, role, outcome, durationMs) {
+    const draft = { type: "decision.reviewed", subject, outcome, duration_ms: Math.round(durationMs),
+      occurred_at: new Date().toISOString(), actor: { type: "human", id: rid, role } };
     try {
       const prep = await api(`/v1/streams/${n}/events/prepare`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
       // Don't trust the server's challenge: recompute it from the exact event shown to the reviewer.
@@ -614,11 +557,12 @@ async function viewSignoff(name) {
             client_data_json: b64e(a.response.clientDataJSON), signature: b64e(a.response.signature) } };
           const r = await api(`/v1/streams/${n}/events`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(signed) });
           state.reports[name] = null; delete state.records[name];
-          say("sg-out-msg", `✓ Signed and recorded as <a href="#/s/${n}/r/${r.entry.seq}">record #${r.entry.seq}</a>. <a href="#/s/${n}/subject/${encodeURIComponent(subject)}">Open the case</a>.`);
+          document.getElementById("sg-case-view").innerHTML = "";
+          say("sg-out-msg", `✓ Signed and recorded as <a href="#/s/${n}/r/${r.entry.seq}">record #${r.entry.seq}</a>, with a review time of ${mins(draft.duration_ms)} that the ledger timed for itself. <a href="#/s/${n}/subject/${encodeURIComponent(subject)}">Open the case</a>.`);
         } catch (e) { say("sg-out-msg", esc(e.message || e), true); e2.target.disabled = false; }
       });
     } catch (e) { say("sg-out-msg", esc(e.message || e), true); }
-  });
+  }
 }
 
 async function route() {

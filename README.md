@@ -4,7 +4,7 @@
 
 **Prove what your AI did.** Verdictlog is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
 
-Anyone can verify the records on their own machine, in a browser or with the CLI, without trusting the server.
+Anyone can verify the records on their own machine, without trusting the server: with the command-line verifier or a standalone verify page, using keys they pinned or that the outside witness confirms.
 
 ![Verdictlog console: compliance findings, a case timeline, an inclusion proof and in-browser verification](docs/images/console.gif)
 
@@ -31,6 +31,11 @@ pip install "git+https://github.com/Patil1707/verdictlog"    # soon: pip install
 verdictlog demo
 ```
 
+That's all: no database, Docker or configuration. (If `verdictlog` isn't found after installing, run `python -m verdictlog demo`.)
+The demo starts the ledger on port 8030 (or the next free port), plus a local outside witness that countersigns
+every checkpoint, and prints a `verdictlog verify ...` command you can paste into another terminal to check the
+logs yourself, witness included. Data lives in `./verdictlog-demo`; delete the folder to start fresh.
+
 Your browser opens the console, already signed in, with two AI-assisted prior-authorization streams:
 
 - `prior-auth`: a short synthetic story with one of each problem planted
@@ -38,9 +43,34 @@ Your browser opens the console, already signed in, with two AI-assisted prior-au
 
 You'll see:
 
+- how often decisions were overturned on outside review (81 of the 120 real cases, 68%)
 - compliance findings, such as a denial with no clinician or an 18-second "rubber stamp" review
 - each case's timeline: what the AI proposed, who reviewed it and for how long, the final decision
 - a **Verify in this browser** button that re-checks every hash, signature and Merkle root locally
+
+### Try it with your own agent
+
+With the demo running, [examples/my_agent.py](examples/my_agent.py) plays the part of your integration:
+it creates a `my-agent` stream, enrols a clinician with her own signing key, records five cases (a clean
+denial, a denial with no clinician, a 20-second "rubber stamp", a clinician who overrules the AI, and a
+review sent live that claims 8 minutes but took 3 seconds on the ledger's own clock), keeps the ledger's
+signed receipt for every record, and prints what Verdictlog found:
+
+```bash
+set VL_API_KEY=vl_...        # the key the demo printed (PowerShell: $env:VL_API_KEY="vl_...")
+python examples/my_agent.py
+```
+
+To see tampering caught, two scripts play a dishonest insider against the demo's database (each has `--undo`):
+
+- [examples/insider_edit.py](examples/insider_edit.py) rewrites a 35-second review as 6 minutes. The database
+  refuses at first; the insider drops its guard, as a database owner can, and edits anyway. `verdictlog verify`,
+  the console and the demo's self-check all report the record that no longer matches.
+- [examples/insider_rewrite.py](examples/insider_rewrite.py) is the smarter insider who also holds the ledger's
+  signing key: it erases an embarrassing case (or `--mode edit` changes a signed review), then re-chains and
+  re-signs every record and checkpoint, so all the ledger's signatures check again. The outside witness still
+  catches it (`verdictlog verify --witness ...`), as do the running server's self-check, the doctor's own
+  signature (`--mode edit`) and the senders' receipts. See [How tampering is caught](#how-tampering-is-caught).
 
 ## Log decisions from your agent
 
@@ -117,15 +147,38 @@ There is also an MCP server that gives an agent tools to log its own decisions a
 
 ## Verify independently
 
+First pin the ledger's public keys, confirmed by the outside witness, so the ledger can't vouch for itself. Then verify with them:
+
 ```bash
+verdictlog pin-keys --base http://localhost:8030 --out ledger_keys.json --witness https://witness.example
+verdictlog pin-keys --base https://witness.example --out witness_keys.json
 verdictlog verify --base http://localhost:8030 --stream prior-auth --api-key vl_... --org acme-health \
     --keys ledger_keys.json --witness-keys witness_keys.json --min-cosignatures 1 \
     --state verify-state.json --witness https://witness.example
 ```
 
+Where the keys come from matters as much as the checks:
+
+| Keys | What a pass proves |
+|---|---|
+| `--keys` pinned earlier (`pin-keys`) | The records were signed by the keys you saved, or by keys their signed key changes lead to |
+| No `--keys`, with `--witness` | The records were signed by keys the witness was set up to trust, by a separate party |
+| Neither | Only that the ledger is consistent with itself (the verifier warns) |
+
+When the ledger changes its signing key (`verdictlog rotate-signing-key`), it publishes a key-change statement signed by the old key and the new one. Verifiers, witnesses and `pin-keys` accept a new key only through such a chain from a key they already trust, and refuse a key that was swapped or that nobody vouched for. A key that signed two different successors is treated as compromised.
+
+**In a browser.** `verdictlog verify-page --out verify.html` writes a standalone verify page: one file, opened from your own computer, so none of its code comes from the ledger being checked. It runs the same checks as the CLI, including witness cosignatures and the witness's copy of the log, and can save the keys it used for next time. The ledger must allow it to read (`VL_CORS_ORIGINS`). The console's own Verify tab is a convenience for staff, not an audit: its code is served by the ledger it checks.
+
 This checks that every record and checkpoint belongs to the org and stream you asked for, then every record's hash, chain link and signature, each reviewer's signature against their enrolled key, the checkpoint signature and Merkle root, and the outside witness cosignatures. It fails if anything was altered or if no trusted witness cosigned.
 
 A log that quietly drops its newest records is still valid on its own, so tell the verifier what it saw before: `--state` remembers the size and root of each run (the next run must extend them), and `--witness` requires everything that witness cosigned. An empty stream fails unless you pass `--allow-empty`. Network or server errors exit with code 2 and a plain message.
+
+If your system kept the ledger's signed receipts (the Python client's `receipts="receipts.jsonl"` option),
+check that the log still holds every record the ledger signed for you, unchanged:
+
+```bash
+verdictlog verify-receipts --base http://localhost:8030 --api-key vl_... --receipts receipts.jsonl --keys ledger_keys.json
+```
 
 ## Run it for real
 
@@ -155,9 +208,14 @@ Settings come from environment variables:
 | `VL_DATABASE_URL` | `sqlite:///./data/verdictlog.db` | SQLite or Postgres (`pip install -e ".[postgres]"`) |
 | `VL_KEYS_DIR` | `./data/verdictlog_keys` | Ed25519 signing keys (rotate with `verdictlog rotate-signing-key`) |
 | `VL_LOG_ORIGIN` | `localhost` | This deployment's public name, included in every checkpoint |
-| `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a new checkpoint |
+| `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a checkpoint and retry witnesses when idle (`0` turns the background checkpointer off) |
+| `VL_CHECKPOINT_DELAY_SECONDS` | `2` | After new records arrive, checkpoint them and ask the witnesses within this many seconds |
+| `VL_SELF_CHECK_INTERVAL_SECONDS` | `300` | How often the server re-verifies every stream and alerts on failure (`0` turns it off) |
+| `VL_ALERT_WEBHOOK_URL` | (none) | Gets a JSON POST (`integrity.failed` / `integrity.restored`, with a Slack-style `text`) when a self-check fails or recovers |
+| `VL_ALERT_WEBHOOK_SECRET` | (none) | If set, alerts carry `X-Verdictlog-Signature: sha256=<HMAC of the body>` |
 | `VL_WITNESS_URLS` | (none) | Comma-separated outside witnesses |
-| `VL_WITNESS_KEYS` | (none) | Witness public keys (hex, comma-separated) to check cosignatures against. Without them each witness's published key is used. Invalid cosignatures are never stored |
+| `VL_WITNESS_KEYS` | (none) | Witness public keys (hex, comma-separated) to check cosignatures against; later witness keys are followed through the witness's signed key changes. Without them each witness's published key is used. Invalid cosignatures are never stored |
+| `VL_CORS_ORIGINS` | (none) | Web origins that may read the API (GET only, with an API key), such as a hosted standalone verify page; `*` for a page opened from a file. Bearer keys only, no cookies |
 | `VL_RATE_LIMIT_PER_MINUTE` | `1200` | Per API key |
 | `VL_RATE_LIMIT_BACKEND` | `auto` | `database` shares the limit across server processes; `auto` uses it unless on SQLite |
 | `VL_MAX_BODY_BYTES` | `2000000` | Larger requests are refused (413) before being read |
@@ -179,6 +237,7 @@ The witness:
 
 - cosigns a checkpoint only with a consistency proof that the log only grew
 - refuses rollbacks and forks, and keeps them as evidence at `GET /v1/evidence`
+- trusts a new ledger key only through the ledger's signed key changes, and publishes the ledger keys it trusts at `GET /v1/keys`, so verifiers can confirm a ledger's keys with a second party
 
 ## Compliance profiles
 
@@ -243,13 +302,34 @@ Limits, stated plainly:
 - Licence checks are as good as the source you record. Verdictlog stores who checked, where, when and a fingerprint of the board's record; it doesn't scrape state boards for you.
 - Evidence-viewed records show what the reviewer's software reported opening. They're as good as the integration that sends them.
 
+## How tampering is caught
+
+Nothing that records data can be made impossible to change: whoever runs the servers can always change
+bytes. The goal is that **no single party can change history, or lie, without leaving evidence**.
+
+| Attempt | What catches it |
+|---|---|
+| Someone edits or deletes a record in the database | The database refuses (append-only triggers). An owner who drops them still breaks the record's hash and signature: `verdictlog verify`, the console and the server's self-check report it |
+| An insider rewrites history **and** re-signs it with the ledger's own key | The outside witness: it kept its own copy of each checkpoint, and keeps the log's own signed checkpoints as proof if the log changes its story. Also the senders' receipts, the server's self-check while it keeps running, and reviewers' signatures, which only the reviewer can make |
+| Recent records dropped before a witness saw them | Checkpoints follow new records within seconds (`VL_CHECKPOINT_DELAY_SECONDS`), and every write returns a signed receipt the sender keeps |
+| A system claims a longer review than took place | Send events as they happen: the ledger times the review on its own clock (first evidence view to review) and flags claims more than a minute longer (`review_time_unsupported`) |
+| The ledger serves a fake key to vouch for forged records | Keys pinned earlier, or confirmed by the witness; new keys only through signed key changes |
+| A compromised server serves a verify page that lies | Use the standalone verify page or the CLI, whose code doesn't come from the ledger |
+| A system leaves a case out entirely | Not detectable from the log alone; compare counts with the claims system and published prior-auth metrics (on the roadmap) |
+
+For production, run the witness at a different organisation, run the server as a database role that can
+only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-check.
+
 ## Security
 
 - API keys are stored hashed, scoped by permission and limited per minute (shared across processes on Postgres).
 - Event fields are strictly validated: unknown fields, impossible dates, dates in the future and invalid Unicode are rejected, as is free text where a reference is expected.
 - Obvious personal data is refused: `attrs` named like personal fields (`patient_name`, `dob`, `address`, `phone`, `email`, `mrn`…) and email addresses, social security numbers and phone numbers in any text field. This is a guard against mistakes. It can't recognise every name, so integrations must still send only pseudonymous references and fingerprints.
-- The browser verifier fails closed (an unknown key or bad signature is a failure, not "can't check"), and you can pin the ledger's keys in it. Witness cosignatures are checked by the CLI with keys you pin, and by the ledger before it stores them.
+- Verifiers trust keys you pinned or that the witness confirms, and follow key changes only through statements signed by the old and the new key. The browser checks fail closed (an unknown key or bad signature is a failure, not "can't check"). The console's Verify tab is a staff convenience; audits use the standalone verify page or the CLI, whose code doesn't come from the ledger.
+- Error responses never repeat what was sent, so a refused record can't copy personal data into the sender's logs.
 - The witness keeps evidence only of what the log's own signatures prove, so nobody can plant false fork or rollback alarms.
+- Sealed history is append-only in the database itself: triggers refuse UPDATE, DELETE and TRUNCATE of records, cosignatures and checkpoints, and `verdictlog db app-grants` prints a least-privilege role for the server that can't remove them.
+- The server re-verifies every stream on a schedule and raises an alarm (log and signed webhook) if one fails, including a log rewritten and re-signed since its last check.
 - Signing keys are written owner-only (0600, in a 0700 folder).
 - Requests over `VL_MAX_BODY_BYTES` are refused before being read.
 - The console is served with a strict Content-Security-Policy and can't be framed.
@@ -286,7 +366,8 @@ Interactive docs are at `/docs` on a running server. Main endpoints:
 | GET | `/v1/streams/{name}/proofs/inclusion?seq=` | `records:read` |
 | GET | `/v1/streams/{name}/proofs/consistency?old=&new=` | `records:read` |
 | GET | `/v1/streams/{name}/report` | `records:read` |
-| GET | `/v1/keys` | public |
+| GET | `/v1/integrity` (and POST `/v1/integrity/check` to run it now) | `records:read` |
+| GET | `/v1/keys`, `/healthz` (includes the self-check verdict) | public |
 
 ## Roadmap
 
@@ -299,6 +380,7 @@ Coming next:
 - Faster proofs for very large logs (stored Merkle nodes)
 - FHIR AuditEvent and Provenance export, for healthcare systems
 - Per-customer signing keys
+- A completeness report: compare case counts with claims systems and the prior-auth metrics payers publish
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

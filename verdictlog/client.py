@@ -15,6 +15,12 @@ Fingerprints are HMAC-SHA256 with a secret you keep: they prove later that
 specific inputs were used, without sending the inputs, and cannot be reversed
 by guessing (unlike a plain hash of a name or date of birth).
 
+Receipts: every write comes back signed by the ledger (its signature over
+the exact record). Pass `receipts="receipts.jsonl"` and the client keeps each
+one, a line per record. Later, `verdictlog verify-receipts` proves the log
+still holds every record the ledger signed for you: a log rewritten after the
+fact, even re-signed with the ledger's own key, can't match receipts you hold.
+
 Pass a `purpose` for each kind of value (member_id, clinical_notes, ...).
 Each purpose gets its own key, derived from your secret with HKDF-SHA256
 (RFC 5869), so fingerprints of one kind can't be matched against another,
@@ -26,8 +32,10 @@ import hashlib
 import hmac
 import json
 import re
+import threading
 import time
 import uuid
+from pathlib import Path
 
 import httpx
 from cryptography.hazmat.primitives import hashes
@@ -72,10 +80,24 @@ class VerdictlogError(Exception):
 
 class Verdictlog:
     def __init__(self, api_key: str, base_url: str, timeout: float = 10.0, retries: int = 3,
-                 transport: httpx.BaseTransport | None = None):
-        self._http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport,
+                 transport: httpx.BaseTransport | None = None, receipts: str | Path | None = None):
+        self.base_url = base_url.rstrip("/")
+        self._http = httpx.Client(base_url=self.base_url, timeout=timeout, transport=transport,
                                   headers={"Authorization": f"Bearer {api_key}"})
         self.retries = retries
+        self.receipts = Path(receipts) if receipts else None
+        self._receipt_lock = threading.Lock()
+
+    def _keep_receipts(self, records: list[dict]) -> None:
+        """Append each ledger-signed record to the receipts file (JSON Lines), if one is set."""
+        if not self.receipts:
+            return
+        lines = "".join(json.dumps({"v": 1, "kind": "receipt", "base_url": self.base_url,
+                                    "record": {k: r[k] for k in ("entry", "entry_hash", "leaf_hash", "key_id",
+                                                                 "signature")}},
+                                   separators=(",", ":"), ensure_ascii=False) + "\n" for r in records)
+        with self._receipt_lock, open(self.receipts, "a", encoding="utf-8") as f:
+            f.write(lines)
 
     def _request(self, method: str, path: str, **kw):
         last = None
@@ -97,10 +119,25 @@ class Verdictlog:
             time.sleep(min(2 ** attempt * 0.25, 4))
         raise last  # type: ignore[misc]
 
+    def streams(self) -> list[dict]:
+        """The streams this key's organization has."""
+        return self._request("GET", "/v1/streams")["streams"]
+
+    def create_stream(self, name: str, profile: str = "generic.v1", exist_ok: bool = True) -> dict:
+        """Create a stream (needs the streams:admin scope). With exist_ok, an existing one is returned."""
+        for st in self.streams():
+            if st["name"] == name:
+                if exist_ok:
+                    return st
+                raise VerdictlogError(409, "stream already exists")
+        return self._request("POST", "/v1/streams", json={"name": name, "profile": profile})
+
     def log(self, stream: str, event: dict, idempotency_key: str | None = None) -> dict:
         """Append one event. Retries are safe: the same idempotency key is reused."""
         key = idempotency_key or uuid.uuid4().hex
-        return self._request("POST", f"/v1/streams/{stream}/events", json=event, headers={"Idempotency-Key": key})
+        rec = self._request("POST", f"/v1/streams/{stream}/events", json=event, headers={"Idempotency-Key": key})
+        self._keep_receipts([rec])
+        return rec
 
     def prepare(self, stream: str, event: dict) -> dict:
         """Validate without recording. Returns {"event": as stored, "challenge": passkey challenge, ...}."""
@@ -108,7 +145,9 @@ class Verdictlog:
 
     def log_batch(self, stream: str, events: list[dict]) -> list[dict]:
         items = [{"event": e, "idempotency_key": uuid.uuid4().hex} for e in events]
-        return self._request("POST", f"/v1/streams/{stream}/events/batch", json={"events": items})["records"]
+        recs = self._request("POST", f"/v1/streams/{stream}/events/batch", json={"events": items})["records"]
+        self._keep_receipts(recs)
+        return recs
 
     def records(self, stream: str) -> list[dict]:
         out, after = [], 0
