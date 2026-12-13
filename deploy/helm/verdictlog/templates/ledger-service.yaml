@@ -1,0 +1,18 @@
+{{- if .Values.ledger.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-ledger
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ledger
+spec:
+  type: {{ .Values.ledger.service.type }}
+  ports:
+    - port: {{ .Values.ledger.service.port }}
+      targetPort: http
+      name: http
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: ledger
+{{- end }}

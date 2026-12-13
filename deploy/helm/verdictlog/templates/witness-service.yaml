@@ -1,0 +1,18 @@
+{{- if .Values.witness.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-witness
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: witness
+spec:
+  type: {{ .Values.witness.service.type }}
+  ports:
+    - port: {{ .Values.witness.service.port }}
+      targetPort: http
+      name: http
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: witness
+{{- end }}

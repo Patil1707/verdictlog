@@ -1,0 +1,17 @@
+{{- if and .Values.witness.enabled .Values.witness.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-witness
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: witness
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.witness.persistence.storageClass }}
+  storageClassName: {{ .Values.witness.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.witness.persistence.size }}
+{{- end }}

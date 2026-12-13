@@ -1,0 +1,31 @@
+# Example: verify a hosted stream from CI.
+# Copy into your own repo and set secrets VL_BASE_URL / VL_API_KEY / VL_STREAM.
+name: verify-stream-example
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+
+jobs:
+  verify:
+    if: ${{ vars.VL_VERIFY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Verdictlog stream
+        uses: ./action
+        with:
+          base-url: ${{ secrets.VL_BASE_URL }}
+          stream: ${{ secrets.VL_STREAM }}
+          api-key: ${{ secrets.VL_API_KEY }}
+          org: ${{ secrets.VL_ORG }}
+          witness-url: ${{ secrets.VL_WITNESS_URL }}
+          min-cosignatures: "1"
+          state-file: verify-state.json
+      - name: Keep verify state
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-state
+          path: verify-state.json
+          if-no-files-found: ignore

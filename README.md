@@ -118,6 +118,81 @@ agent.invoke({"messages": [...]}, config={"callbacks": [handler]})
 
 Every tool call is logged as `action.requested` before it runs and `action.executed` after it returns. Every model call is logged with its model name. Arguments, results, prompts and responses are stored only as fingerprints.
 
+### OpenAI Chat Completions
+
+```bash
+pip install -e ".[openai]"   # or: pip install openai
+```
+
+```python
+from openai import OpenAI
+from verdictlog.client import Verdictlog, Fingerprinter
+from verdictlog.integrations.openai import VerdictlogOpenAI
+
+vl = VerdictlogOpenAI(
+    OpenAI(), Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="support-agent", agent_id="support-bot",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET), fail_closed=True,
+)
+resp = vl.chat.completions.create(
+    model="gpt-4.1-mini",
+    messages=[{"role": "user", "content": "Refund order A1"}],
+    tools=[...],
+    subject="case-8812",
+)
+# After the model requests tools:
+tool_msgs = vl.run_tools(resp, {"refund": lambda order_id, amount: f"ok {order_id}"})
+```
+
+### CrewAI
+
+```bash
+pip install -e ".[crewai]"   # or: pip install crewai
+```
+
+```python
+from verdictlog.integrations.crewai import VerdictlogCrewRecorder
+
+rec = VerdictlogCrewRecorder(
+    Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="claims-crew", subject="case-8812",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
+)
+crew = Crew(agents=[...], tasks=[...], step_callback=rec.step_callback, task_callback=rec.task_callback)
+crew.kickoff(inputs={...})
+```
+
+### OpenAI Agents SDK
+
+```bash
+pip install -e ".[agents]"
+```
+
+```python
+from agents import Agent, Runner
+from verdictlog.integrations.openai_agents import VerdictlogRunHooks
+
+hooks = VerdictlogRunHooks(
+    Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="support-agent", subject="case-8812",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET), fail_closed=True,
+)
+result = await Runner.run(agent, "Refund order A1", hooks=hooks)
+```
+
+### FastAPI middleware
+
+```python
+from verdictlog.integrations.fastapi import VerdictlogMiddleware
+
+app.add_middleware(
+    VerdictlogMiddleware,
+    client=Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="api-actions", paths=["/v1/tools/"],
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
+)
+```
+
 ### MCP: record every tool call, from any agent
 
 Put the recording proxy in front of any MCP server. The agent sees the same tools, and every call goes on the record first:
@@ -369,6 +444,73 @@ Interactive docs are at `/docs` on a running server. Main endpoints:
 | GET | `/v1/integrity` (and POST `/v1/integrity/check` to run it now) | `records:read` |
 | GET | `/v1/keys`, `/healthz` (includes the self-check verdict) | public |
 
+## Case evidence packs
+
+Export one case for an auditor (timeline, compliance findings, Merkle inclusion proofs):
+
+```bash
+verdictlog case show   --base http://localhost:8030 --api-key vl_... --stream prior-auth --subject case-8812
+verdictlog case export --base http://localhost:8030 --api-key vl_... --stream prior-auth --subject case-8812 \
+    --out case-8812.json
+# or a small folder: --format dir --out ./case-8812/
+# or FHIR R4 AuditEvent + Provenance Bundle:
+verdictlog case export --stream prior-auth --subject case-8812 --format fhir --out case-8812.fhir.json \
+    --base http://localhost:8030 --api-key vl_...
+```
+
+The FHIR Bundle is for interoperability with healthcare systems. Cryptographic verification still uses the JSON evidence pack and `verdictlog verify`.
+
+## Completeness (catch omitted cases)
+
+A log can't prove what was never written. Compare your system-of-record case list to the ledger:
+
+```bash
+verdictlog completeness --stream prior-auth --expected-file cases.txt \
+    --base http://localhost:8030 --api-key vl_...
+# cases.txt: one subject id per line (or a JSON list)
+```
+
+Exit code `1` if any expected subject is missing.
+
+## Open source vs commercial
+
+See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md): open the proof engine and adapters; keep hosted multi-tenant cloud, managed witnesses, and vertical compliance workflows as the product.
+
+## CI verification
+
+Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/`](action/)):
+
+```yaml
+- uses: Patil1707/verdictlog/action@main
+  with:
+    base-url: ${{ secrets.VL_BASE_URL }}
+    stream: prior-auth
+    api-key: ${{ secrets.VL_API_KEY }}
+    witness-url: ${{ secrets.VL_WITNESS_URL }}
+    min-cosignatures: "1"
+```
+
+## More languages and packs
+
+| Path | What |
+|---|---|
+| [`clients/typescript/`](clients/typescript/) | Node 18+ client (`log`, `report`, `Fingerprinter`) |
+| [`examples/rulepacks/lending/`](examples/rulepacks/lending/) | Community profile `us.lending.adverse_action.v1` |
+| [`examples/rulepacks/hiring/`](examples/rulepacks/hiring/) | Community profile `us.hiring.screening.v1` |
+| [`deploy/helm/verdictlog/`](deploy/helm/verdictlog/) | Helm chart (ledger + witness + Postgres) |
+| [`verdictlog/integrations/openai.py`](verdictlog/integrations/openai.py) | OpenAI Chat Completions wrapper |
+| [`verdictlog/integrations/openai_agents.py`](verdictlog/integrations/openai_agents.py) | OpenAI Agents SDK RunHooks |
+| [`verdictlog/integrations/crewai.py`](verdictlog/integrations/crewai.py) | CrewAI step/task callbacks |
+| [`verdictlog/integrations/fastapi.py`](verdictlog/integrations/fastapi.py) | FastAPI HTTP recording middleware |
+| [`docs/RULE_PACKS.md`](docs/RULE_PACKS.md) | How to publish your own compliance profiles |
+| [`docs/OPEN_SOURCE.md`](docs/OPEN_SOURCE.md) | What to open vs keep commercial |
+
+```bash
+pip install -e examples/rulepacks/lending
+pip install -e examples/rulepacks/hiring
+verdictlog profiles
+```
+
 ## Roadmap
 
 Version 0.1, early. The cryptography and proofs are tested against an independent verifier, in Python and in the browser.
@@ -378,9 +520,9 @@ Coming next:
 - Certified timestamps as a second kind of outside witness (RFC 3161)
 - Signing keys held in secure cloud hardware (KMS/HSM)
 - Faster proofs for very large logs (stored Merkle nodes)
-- FHIR AuditEvent and Provenance export, for healthcare systems
 - Per-customer signing keys
 - A completeness report: compare case counts with claims systems and the prior-auth metrics payers publish
+- npm publish for `@verdictlog/client`; OpenAI Agents SDK native hooks
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

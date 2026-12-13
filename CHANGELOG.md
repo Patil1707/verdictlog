@@ -4,6 +4,22 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `verdictlog case show` / `verdictlog case export`: portable evidence packs (timeline, findings, inclusion proofs) for one subject; also `Verdictlog.case_pack()` in the Python client.
+- FHIR R4 export: `verdictlog case export --format fhir` writes an AuditEvent + Provenance Bundle (`verdictlog.fhir`).
+- GitHub Action at [`action/`](action/) to verify a stream from CI (optional witness cosignatures + verify-state artifact).
+- TypeScript client skeleton at [`clients/typescript/`](clients/typescript/) (`@verdictlog/client`).
+- Community lending rule pack example at [`examples/rulepacks/lending/`](examples/rulepacks/lending/) (`us.lending.adverse_action.v1`).
+- Helm chart at [`deploy/helm/verdictlog/`](deploy/helm/verdictlog/) for ledger + witness + optional Postgres.
+- OpenAI Chat Completions integration (`verdictlog.integrations.openai`, extra `openai`).
+- OpenAI Agents SDK RunHooks (`verdictlog.integrations.openai_agents`, extra `agents`).
+- CrewAI step/task/tool integration (`verdictlog.integrations.crewai`, extra `crewai`).
+- FastAPI/Starlette recording middleware (`verdictlog.integrations.fastapi`).
+- `verdictlog completeness`: compare expected case IDs (or counts) against the ledger.
+- Community hiring rule pack (`examples/rulepacks/hiring`, `us.hiring.screening.v1`).
+- Guidance on open-source vs commercial split ([docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md)).
+
 ## [0.1.0] - 2026-12-11
 
 First public version.

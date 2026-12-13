@@ -1,0 +1,60 @@
+{{- if .Values.witness.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-witness
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: witness
+spec:
+  replicas: {{ .Values.witness.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: witness
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: witness
+    spec:
+      containers:
+        - name: witness
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - witness
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.witness.port | quote }}
+            - --database-url
+            - sqlite:////data/witness.db
+            - --keys-dir
+            - /data/keys
+            {{- if .Values.witness.trustKeys }}
+            - --trust
+            {{- range .Values.witness.trustKeys }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- else }}
+            - --trust-url
+            - "http://{{ include "verdictlog.fullname" . }}-ledger:{{ .Values.ledger.service.port }}"
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.witness.port }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.witness.resources | nindent 12 }}
+      volumes:
+        - name: data
+          {{- if .Values.witness.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "verdictlog.fullname" . }}-witness
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+{{- end }}

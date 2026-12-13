@@ -1,0 +1,69 @@
+{{- if .Values.ledger.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-ledger
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ledger
+spec:
+  replicas: {{ .Values.ledger.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: ledger
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: ledger
+    spec:
+      containers:
+        - name: ledger
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve", "--host", "0.0.0.0", "--port", "{{ .Values.ledger.port }}"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.ledger.port }}
+          env:
+            - name: VL_DATABASE_URL
+              value: {{ include "verdictlog.databaseUrl" . | quote }}
+            - name: VL_KEYS_DIR
+              value: /data/keys
+            - name: VL_LOG_ORIGIN
+              value: {{ .Values.ledger.logOrigin | quote }}
+            - name: VL_CHECKPOINT_INTERVAL_SECONDS
+              value: {{ .Values.ledger.checkpointIntervalSeconds | quote }}
+            - name: VL_SELF_CHECK_INTERVAL_SECONDS
+              value: {{ .Values.ledger.selfCheckIntervalSeconds | quote }}
+            {{- if .Values.witness.enabled }}
+            - name: VL_WITNESS_URLS
+              value: "http://{{ include "verdictlog.fullname" . }}-witness:{{ .Values.witness.service.port }}"
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.ledger.resources | nindent 12 }}
+      volumes:
+        - name: data
+          {{- if .Values.ledger.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "verdictlog.fullname" . }}-ledger
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+{{- end }}

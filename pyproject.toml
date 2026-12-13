@@ -41,6 +41,9 @@ server = []                                   # kept so older install commands s
 postgres = ["psycopg[binary]>=3.1"]
 langchain = ["langchain-core>=0.3"]
 mcp = ["mcp>=2"]
+openai = ["openai>=1.40"]
+agents = ["openai-agents>=0.2"]
+crewai = ["crewai>=0.70"]
 dev = ["pytest>=8", "langchain-core>=0.3", "mcp>=2", "anyio>=4"]
 
 [project.scripts]

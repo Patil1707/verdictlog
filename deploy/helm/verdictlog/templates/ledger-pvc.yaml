@@ -1,0 +1,17 @@
+{{- if and .Values.ledger.enabled .Values.ledger.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "verdictlog.fullname" . }}-ledger
+  labels:
+    {{- include "verdictlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ledger
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.ledger.persistence.storageClass }}
+  storageClassName: {{ .Values.ledger.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.ledger.persistence.size }}
+{{- end }}

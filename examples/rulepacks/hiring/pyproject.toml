@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verdictlog-rules-hiring"
+version = "0.1.0"
+description = "Community Verdictlog rule pack: AI-assisted hiring screening basics"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["verdictlog>=0.1.0"]
+
+[project.entry-points."verdictlog.profiles"]
+hiring = "verdictlog_rules_hiring.profile:PROFILE"
+
+[tool.setuptools.packages.find]
+where = ["src"]

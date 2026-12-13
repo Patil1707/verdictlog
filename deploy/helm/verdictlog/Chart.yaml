@@ -1,0 +1,16 @@
+apiVersion: v2
+name: verdictlog
+description: Tamper-evident AI decision ledger with optional outside witness
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - ai
+  - audit
+  - merkle
+  - compliance
+home: https://github.com/Patil1707/verdictlog
+sources:
+  - https://github.com/Patil1707/verdictlog
+maintainers:
+  - name: Verdictlog maintainers

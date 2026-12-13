@@ -1,0 +1,63 @@
+image:
+  repository: ghcr.io/patil1707/verdictlog
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+ledger:
+  enabled: true
+  replicaCount: 1
+  port: 8030
+  logOrigin: ledger.example.com
+  checkpointIntervalSeconds: 60
+  selfCheckIntervalSeconds: 300
+  resources: {}
+  service:
+    type: ClusterIP
+    port: 8030
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+
+witness:
+  enabled: true
+  replicaCount: 1
+  port: 8040
+  # Leave empty to trust the ledger's published key on first start (dev only).
+  # In production, set trustKeys to one or more ledger public keys (hex).
+  trustKeys: []
+  resources: {}
+  service:
+    type: ClusterIP
+    port: 8040
+  persistence:
+    enabled: true
+    size: 2Gi
+    storageClass: ""
+
+postgresql:
+  enabled: true
+  auth:
+    username: verdictlog
+    password: change-me
+    database: verdictlog
+  primary:
+    persistence:
+      size: 10Gi
+
+# Existing Postgres URL disables the bundled postgresql subchart expectation.
+# Example: postgresql+psycopg://user:pass@host:5432/verdictlog
+databaseUrl: ""
+
+ingress:
+  enabled: false
+  className: ""
+  hosts:
+    - host: ledger.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []

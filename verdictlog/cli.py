@@ -6,6 +6,9 @@
     verdictlog verify --base URL --stream NAME --api-key KEY [--keys keys.json] [--witness URL]
     verdictlog pin-keys --base URL --out keys.json [--witness URL]    # pin a ledger's (or witness's) keys
     verdictlog verify-page --out verify.html                          # a verify page to open on your own computer
+    verdictlog case show --stream S --subject CASE --base URL --api-key KEY
+    verdictlog case export --stream S --subject CASE --out pack.json --base URL --api-key KEY
+    verdictlog completeness --stream S --expected-file cases.txt --base URL --api-key KEY
     verdictlog mcp-proxy --stream S -- <upstream MCP server command>   # record every tool call
     verdictlog mcp-server --stream S                                   # tools to log decisions
     verdictlog reviewer keygen --out ph-101.key                        # a reviewer's own signing key
@@ -39,6 +42,86 @@ def _session(settings):
     engine = make_engine(settings.database_url)
     ensure_schema(engine, LEDGER, auto_upgrade=settings.auto_migrate)
     return sessionmaker(engine, expire_on_commit=False)()
+
+
+def cmd_completeness(args) -> int:
+    """Compare expected case IDs (or a count) against subjects on the ledger."""
+    import json
+    import os
+    from pathlib import Path
+
+    from .client import Verdictlog, VerdictlogError
+    from .completeness import compare_subjects, format_completeness, subjects_from_records
+
+    base = args.base or os.environ.get("VL_BASE_URL", "http://127.0.0.1:8030")
+    api_key = args.api_key or os.environ.get("VL_API_KEY")
+    if not api_key:
+        print("set --api-key or VL_API_KEY", file=sys.stderr)
+        return 2
+    expected = None
+    if args.expected_file:
+        text = Path(args.expected_file).read_text(encoding="utf-8")
+        try:
+            data = json.loads(text)
+            expected = data if isinstance(data, list) else data.get("subjects") or data.get("cases")
+        except json.JSONDecodeError:
+            expected = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+        if expected is None:
+            print("expected file must be a JSON list, {subjects:[...]}, or one id per line", file=sys.stderr)
+            return 2
+    if expected is None and args.expected_count is None:
+        print("pass --expected-file or --expected-count", file=sys.stderr)
+        return 2
+
+    client = Verdictlog(api_key=api_key, base_url=base)
+    try:
+        records = client.records(args.stream)
+    except VerdictlogError as e:
+        print(f"{e.status}: {e.detail}", file=sys.stderr)
+        return 2
+    report = compare_subjects(
+        subjects_from_records(records), expected,
+        expected_count=args.expected_count, stream=args.stream,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_completeness(report), end="")
+    missing = report.get("missing") or []
+    shortfall = report.get("missing_count") or 0
+    return 1 if missing or shortfall else 0
+
+
+def cmd_case(args) -> int:
+    """Show or export a portable evidence pack for one subject."""
+    import os
+
+    from .client import Verdictlog, VerdictlogError
+    from .export import fetch_case_pack, format_case_text, write_case_pack
+
+    base = args.base or os.environ.get("VL_BASE_URL", "http://127.0.0.1:8030")
+    api_key = args.api_key or os.environ.get("VL_API_KEY")
+    if not api_key:
+        print("set --api-key or VL_API_KEY", file=sys.stderr)
+        return 2
+    client = Verdictlog(api_key=api_key, base_url=base)
+    try:
+        pack = fetch_case_pack(client, args.stream, args.subject,
+                               with_proofs=not args.no_proofs, profile_name=args.profile)
+    except KeyError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    except VerdictlogError as e:
+        print(f"{e.status}: {e.detail}", file=sys.stderr)
+        return 2
+
+    if args.action == "show":
+        print(format_case_text(pack), end="")
+        return 0
+
+    path = write_case_pack(pack, args.out, format=args.format)
+    print(f"wrote {path}")
+    return 0
 
 
 def cmd_db(args) -> int:
@@ -561,6 +644,28 @@ def main(argv=None) -> int:
     sub.add_parser("verify-receipts", help="check the log still holds every record the ledger signed for you")
     sub.add_parser("pin-keys", help="save a ledger's or witness's public keys for later checks")
     sub.add_parser("verify-page", help="write a standalone verify page to open on your own computer")
+    a = sub.add_parser("completeness", help="compare expected case IDs against subjects on the ledger")
+    a.add_argument("--stream", required=True)
+    a.add_argument("--base", help="ledger URL (default: VL_BASE_URL or http://127.0.0.1:8030)")
+    a.add_argument("--api-key", help="API key (default: VL_API_KEY)")
+    a.add_argument("--expected-file", help="JSON list / {subjects:[...]} / one subject id per line")
+    a.add_argument("--expected-count", type=int, help="when you only know how many cases should exist")
+    a.add_argument("--json", action="store_true", help="print the report as JSON")
+    a = sub.add_parser("case", help="show or export an evidence pack for one case (subject)")
+    csub = a.add_subparsers(dest="action", required=True)
+    for action, help_ in (("show", "print a case timeline and findings"),
+                          ("export", "write a portable JSON or folder evidence pack")):
+        c = csub.add_parser(action, help=help_)
+        c.add_argument("--stream", required=True)
+        c.add_argument("--subject", required=True, help="pseudonymous case reference")
+        c.add_argument("--base", help="ledger URL (default: VL_BASE_URL or http://127.0.0.1:8030)")
+        c.add_argument("--api-key", help="API key (default: VL_API_KEY)")
+        c.add_argument("--profile", help="override profile used for findings (default: stream's profile)")
+        c.add_argument("--no-proofs", action="store_true", help="skip Merkle inclusion proofs")
+        if action == "export":
+            c.add_argument("--out", required=True, help="output .json file or directory")
+            c.add_argument("--format", choices=["json", "dir", "fhir"], default="json",
+                           help="json (default), dir (folder of files), or fhir (R4 AuditEvent Bundle)")
     for name, help_ in (("mcp-proxy", "record every tool call an agent makes through an MCP server"),
                         ("mcp-server", "MCP tools that let an agent log its decisions and check the record")):
         a = sub.add_parser(name, help=help_)
@@ -618,6 +723,10 @@ def main(argv=None) -> int:
         return cmd_serve(args)
     if args.cmd == "witness":
         return cmd_witness(args)
+    if args.cmd == "case":
+        return cmd_case(args)
+    if args.cmd == "completeness":
+        return cmd_completeness(args)
     if args.cmd == "profiles":
         from .profiles import PROFILES
         for p in PROFILES.values():

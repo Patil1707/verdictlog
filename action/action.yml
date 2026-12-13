@@ -1,0 +1,86 @@
+name: Verify Verdictlog stream
+description: Independently verify a Verdictlog stream (hash chain, signatures, Merkle checkpoint, optional witness).
+author: Verdictlog
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  base-url:
+    description: Ledger base URL
+    required: true
+  stream:
+    description: Stream name to verify
+    required: true
+  api-key:
+    description: API key with records:read (prefer a GitHub secret)
+    required: true
+  org:
+    description: Organization slug expected in the log
+    required: false
+    default: ""
+  keys-file:
+    description: Optional pinned ledger keys JSON (from `verdictlog pin-keys`)
+    required: false
+    default: ""
+  witness-url:
+    description: Optional outside witness URL
+    required: false
+    default: ""
+  witness-keys-file:
+    description: Optional pinned witness keys JSON
+    required: false
+    default: ""
+  min-cosignatures:
+    description: Minimum witness cosignatures required
+    required: false
+    default: "0"
+  state-file:
+    description: Path to remember last verified tree size/root (detects truncation)
+    required: false
+    default: verify-state.json
+  python-version:
+    description: Python version used to install Verdictlog
+    required: false
+    default: "3.12"
+  verdictlog-ref:
+    description: Pip install target (PyPI name or git URL)
+    required: false
+    default: "git+https://github.com/Patil1707/verdictlog.git"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Verdictlog
+      shell: bash
+      run: pip install --quiet "${{ inputs.verdictlog-ref }}"
+
+    - name: Verify stream
+      shell: bash
+      env:
+        VL_API_KEY: ${{ inputs.api-key }}
+      run: |
+        set -euo pipefail
+        args=(verify --base "${{ inputs.base-url }}" --stream "${{ inputs.stream }}" --api-key "$VL_API_KEY"
+              --state "${{ inputs.state-file }}")
+        if [ -n "${{ inputs.org }}" ]; then
+          args+=(--org "${{ inputs.org }}")
+        fi
+        if [ -n "${{ inputs.keys-file }}" ]; then
+          args+=(--keys "${{ inputs.keys-file }}")
+        fi
+        if [ -n "${{ inputs.witness-url }}" ]; then
+          args+=(--witness "${{ inputs.witness-url }}")
+        fi
+        if [ -n "${{ inputs.witness-keys-file }}" ]; then
+          args+=(--witness-keys "${{ inputs.witness-keys-file }}")
+        fi
+        if [ "${{ inputs.min-cosignatures }}" != "0" ]; then
+          args+=(--min-cosignatures "${{ inputs.min-cosignatures }}")
+        fi
+        verdictlog "${args[@]}"

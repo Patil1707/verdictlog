@@ -1,7 +1,12 @@
 """Plug-ins that record agent activity in Verdictlog automatically.
 
-- `verdictlog.integrations.langchain`: a LangChain callback handler.
-- `verdictlog.integrations.mcp`: an MCP recording proxy and an MCP server.
+- `verdictlog.integrations.langchain`: LangChain / LangGraph callback handler
+- `verdictlog.integrations.mcp`: MCP recording proxy and MCP server
+- `verdictlog.integrations.openai`: OpenAI Chat Completions wrapper
+- `verdictlog.integrations.openai_agents`: OpenAI Agents SDK RunHooks
+- `verdictlog.integrations.crewai`: CrewAI step/task callbacks and tool wrapper
+- `verdictlog.integrations.fastapi`: FastAPI/Starlette middleware for HTTP tools
 
-Each needs its own extra: `pip install "verdictlog[langchain]"` or `"verdictlog[mcp]"`.
+LangChain / MCP / Agents need extras where noted. OpenAI and CrewAI use the
+versions your app already installs.
 """

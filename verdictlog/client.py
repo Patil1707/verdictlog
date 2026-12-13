@@ -173,3 +173,8 @@ class Verdictlog:
 
     def public_keys(self) -> dict[str, str]:
         return {k["key_id"]: k["public_key"] for k in self._request("GET", "/v1/keys")["keys"]}
+
+    def case_pack(self, stream: str, subject: str, *, with_proofs: bool = True) -> dict:
+        """Portable evidence pack for one subject: timeline, findings and inclusion proofs."""
+        from .export import fetch_case_pack
+        return fetch_case_pack(self, stream, subject, with_proofs=with_proofs)
