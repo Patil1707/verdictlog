@@ -1,13 +1,13 @@
 # Verdictlog: ledger server, witness and CLI in one image.
 #   docker build -t verdictlog .
 #   docker run -p 8030:8030 -v verdictlog-data:/data verdictlog
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY verdictlog ./verdictlog
 RUN pip install --no-cache-dir build && python -m build --wheel --outdir /dist
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     VL_DATABASE_URL=sqlite:////data/verdictlog.db \
     VL_KEYS_DIR=/data/keys
