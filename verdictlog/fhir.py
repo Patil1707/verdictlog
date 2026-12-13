@@ -91,8 +91,12 @@ def _audit_event(step: dict, *, stream: str, subject: str, pack: dict) -> dict:
 def _provenance(pack: dict) -> dict:
     subject = pack["subject"]
     stream = pack["stream"]
-    targets = [{"reference": f"AuditEvent/{_id('ae', f'{stream}:{s.get('seq')}')}"}
-               for s in pack.get("timeline") or [] if s.get("type") != "reviewer.enrolled"]
+    targets = []
+    for s in pack.get("timeline") or []:
+        if s.get("type") == "reviewer.enrolled":
+            continue
+        seq = s.get("seq")
+        targets.append({"reference": f"AuditEvent/{_id('ae', f'{stream}:{seq}')}"})
     cp = pack.get("checkpoint") or {}
     body = cp.get("body") or {}
     agents = []
