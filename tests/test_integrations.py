@@ -199,7 +199,7 @@ def test_mcp_server_tools_log_and_verify(ledger):
 
     async def main():
         async with Client(srv) as c:
-            tools = {t.name for t in (await c.list_tools()).tools}
+            tools = {t.name: t.annotations for t in (await c.list_tools()).tools}
             r1 = await c.call_tool("record_decision", {"subject": "case-9", "outcome": "deny",
                                                        "reasons": ["therapy<6w"], "confidence": "0.81"})
             ledger["tc"].post(f"/v1/streams/{STREAM}/checkpoints")
@@ -208,7 +208,11 @@ def test_mcp_server_tools_log_and_verify(ledger):
             return tools, r1, r2, r3
 
     tools, r1, r2, r3 = anyio.run(main)
-    assert tools == {"record_decision", "compliance_report", "verify_log"}
+    assert set(tools) == {"record_decision", "compliance_report", "verify_log"}
+    rd = tools["record_decision"]                                # appends only: never read-only, never destructive
+    assert (rd.read_only_hint, rd.destructive_hint, rd.idempotent_hint, rd.open_world_hint) == (False, False, False, False)
+    for name in ("compliance_report", "verify_log"):
+        assert tools[name].read_only_hint is True and tools[name].open_world_hint is False
     assert not r1.is_error and r1.structured_content["seq"] == 1
     assert r2.structured_content["ok"] is True and r2.structured_content["checkpoint_tree_size"] == 1
     assert r3.is_error

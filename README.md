@@ -410,7 +410,7 @@ only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-
 - The console is served with a strict Content-Security-Policy and can't be framed.
 - Run the server behind HTTPS (a reverse proxy or your hosting provider): it doesn't terminate TLS itself.
 
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). What the software records and where data goes is set out in [PRIVACY.md](PRIVACY.md).
 
 ## How it works
 
