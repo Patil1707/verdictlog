@@ -1,6 +1,6 @@
 # Verdictlog
 
-[![tests](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+[![tests](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg) [![M8ven Score](https://m8ven.ai/badge/mcp/patil1707/verdictlog?variant=verified)](https://m8ven.ai/mcp/patil1707/verdictlog?s=readme)
 
 **Prove what your AI did.** Verdictlog is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
 
