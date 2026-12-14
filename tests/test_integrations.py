@@ -212,7 +212,8 @@ def test_mcp_server_tools_log_and_verify(ledger):
     rd = tools["record_decision"]                                # appends only: never read-only, never destructive
     assert (rd.read_only_hint, rd.destructive_hint, rd.idempotent_hint, rd.open_world_hint) == (False, False, False, False)
     for name in ("compliance_report", "verify_log"):
-        assert tools[name].read_only_hint is True and tools[name].open_world_hint is False
+        t = tools[name]
+        assert (t.read_only_hint, t.destructive_hint, t.idempotent_hint, t.open_world_hint) == (True, False, True, False)
     assert not r1.is_error and r1.structured_content["seq"] == 1
     assert r2.structured_content["ok"] is True and r2.structured_content["checkpoint_tree_size"] == 1
     assert r3.is_error

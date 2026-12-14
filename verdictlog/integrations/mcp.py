@@ -139,14 +139,16 @@ def build_verdictlog_server(client: Verdictlog, stream: str, *, agent_id: str = 
         "Use record_decision to put each decision you make on the tamper-evident record, before acting on it. "
         "Never include names, dates of birth or other personal data: use a case reference as the subject."))
 
-    # Hints for clients. The tools talk only to the configured Verdictlog server
-    # (closed world). record_decision appends a new entry on every call and never
-    # changes or removes earlier ones; the other two only read.
+    # Hints for clients, all four set on every tool (some directories require that).
+    # The tools talk only to the configured Verdictlog server (closed world).
+    # record_decision appends a new entry on every call and never changes or
+    # removes earlier ones; the other two only read.
     appends = types.ToolAnnotations(title="Record a decision", read_only_hint=False, destructive_hint=False,
                                     idempotent_hint=False, open_world_hint=False)
 
     def reads(title: str) -> types.ToolAnnotations:
-        return types.ToolAnnotations(title=title, read_only_hint=True, idempotent_hint=True, open_world_hint=False)
+        return types.ToolAnnotations(title=title, read_only_hint=True, destructive_hint=False, idempotent_hint=True,
+                                     open_world_hint=False)
 
     @srv.tool(structured_output=True, annotations=appends)
     def record_decision(subject: str, outcome: str, stage: str = "proposed", reasons: list[str] | None = None,
