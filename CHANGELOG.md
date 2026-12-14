@@ -7,7 +7,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - `verdictlog case show` / `verdictlog case export`: portable evidence packs (timeline, findings, inclusion proofs) for one subject; also `Verdictlog.case_pack()` in the Python client.
-- FHIR R4 export: `verdictlog case export --format fhir` writes an AuditEvent + Provenance Bundle (`verdictlog.fhir`).
+- FHIR R4 export: `verdictlog case export --format fhir` writes an AuditEvent + Provenance Bundle (`verdictlog.fhir`). Verdictlog's own code systems and extensions use the namespace `https://github.com/Patil1707/verdictlog/fhir/` (`verdictlog.fhir.NS`).
 - GitHub Action at [`action/`](action/) to verify a stream from CI (optional witness cosignatures + verify-state artifact).
 - TypeScript client skeleton at [`clients/typescript/`](clients/typescript/) (`@verdictlog/client`).
 - Community lending rule pack example at [`examples/rulepacks/lending/`](examples/rulepacks/lending/) (`us.lending.adverse_action.v1`).

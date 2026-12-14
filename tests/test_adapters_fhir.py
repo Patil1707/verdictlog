@@ -141,6 +141,8 @@ def test_fhir_bundle_from_case(ledger, tmp_path):
     types = [e["resource"]["resourceType"] for e in bundle["entry"]]
     assert types.count("AuditEvent") >= 2
     assert "Provenance" in types
+    text = json.dumps(bundle)                                   # every own system/extension under the project namespace
+    assert "verdictlog.dev" not in text and text.count("https://github.com/Patil1707/verdictlog/fhir/") >= 5
     path = write_case_pack(pack, tmp_path / "case.fhir.json", format="fhir")
     loaded = json.loads(path.read_text())
     assert loaded["resourceType"] == "Bundle"

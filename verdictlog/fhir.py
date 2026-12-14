@@ -18,9 +18,12 @@ import json
 from typing import Any
 
 FHIR_JSON = "application/fhir+json"
-SYSTEM_EVENT = "https://verdictlog.dev/fhir/event-type"
-SYSTEM_OUTCOME = "https://verdictlog.dev/fhir/outcome"
-SYSTEM_ACTOR = "https://verdictlog.dev/fhir/actor-type"
+# Namespace for Verdictlog's own code systems and extensions. FHIR only needs it to be
+# unique and controlled by the project; it does not have to resolve.
+NS = "https://github.com/Patil1707/verdictlog/fhir"
+SYSTEM_EVENT = f"{NS}/event-type"
+SYSTEM_OUTCOME = f"{NS}/outcome"
+SYSTEM_ACTOR = f"{NS}/actor-type"
 
 
 def _id(prefix: str, value: str) -> str:
@@ -80,9 +83,9 @@ def _audit_event(step: dict, *, stream: str, subject: str, pack: dict) -> dict:
         },
         "entity": entity,
         "extension": [
-            {"url": "https://verdictlog.dev/fhir/StructureDefinition/signature",
+            {"url": f"{NS}/StructureDefinition/signature",
              "valueString": step.get("signature") or ""},
-            {"url": "https://verdictlog.dev/fhir/StructureDefinition/key-id",
+            {"url": f"{NS}/StructureDefinition/key-id",
              "valueString": step.get("key_id") or ""},
         ],
     }
@@ -123,11 +126,11 @@ def _provenance(pack: dict) -> dict:
             "role": "source",
             "what": {"display": f"verdictlog:{stream}/{subject}"},
             "extension": [
-                {"url": "https://verdictlog.dev/fhir/StructureDefinition/merkle-root",
+                {"url": f"{NS}/StructureDefinition/merkle-root",
                  "valueString": body.get("root_hash") or ""},
-                {"url": "https://verdictlog.dev/fhir/StructureDefinition/tree-size",
+                {"url": f"{NS}/StructureDefinition/tree-size",
                  "valueString": str(body.get("tree_size") or "")},
-                {"url": "https://verdictlog.dev/fhir/StructureDefinition/checkpoint-signature",
+                {"url": f"{NS}/StructureDefinition/checkpoint-signature",
                  "valueString": cp.get("signature") or ""},
             ],
         }],
@@ -154,8 +157,8 @@ def case_to_fhir_bundle(pack: dict, *, bundle_type: str = "collection") -> dict[
         "timestamp": pack.get("generated_at"),
         "meta": {
             "tag": [
-                {"system": "https://verdictlog.dev/fhir/tag", "code": "case_evidence"},
-                {"system": "https://verdictlog.dev/fhir/stream", "code": stream},
+                {"system": f"{NS}/tag", "code": "case_evidence"},
+                {"system": f"{NS}/stream", "code": stream},
             ]
         },
         "entry": entries,
