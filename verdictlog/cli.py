@@ -124,6 +124,24 @@ def cmd_case(args) -> int:
     return 0
 
 
+def cmd_model_digest(args) -> int:
+    """Print the digest to pass as model_digest (Recorder, integrations, --model-digest)."""
+    from .weights import ollama_digest, weights_digest, weights_manifest
+
+    try:
+        if args.ollama:
+            print(ollama_digest(args.ollama, args.ollama_url))
+            return 0
+        if args.manifest:
+            for line in weights_manifest(args.path):
+                print(line)
+        print(weights_digest(args.path))
+    except Exception as e:  # noqa: BLE001 - a missing path or Ollama not running: say so plainly
+        print(f"model-digest: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_db(args) -> int:
     import os
 
@@ -673,12 +691,18 @@ def main(argv=None) -> int:
         a.add_argument("--agent-id", default="mcp-agent")
         a.add_argument("--model", help="model name of the agent, if known")
         a.add_argument("--model-version")
+        a.add_argument("--model-digest", help="sha256:... of the model's weights (see `verdictlog model-digest`)")
         if name == "mcp-proxy":
             a.add_argument("--subject", help="case or session reference (default: a new id per run)")
             a.add_argument("--server-name", help="name of the upstream server in the records (default: its command)")
             a.add_argument("--fail-closed", action="store_true",
                            help="refuse a tool call if it cannot be recorded")
             a.add_argument("command", nargs=argparse.REMAINDER, help="-- then the upstream server command")
+    a = sub.add_parser("model-digest", help="SHA-256 digest of a model's weights, for actor.model_digest")
+    a.add_argument("path", nargs="?", help="a model file (e.g. .gguf, .safetensors) or folder")
+    a.add_argument("--ollama", metavar="MODEL", help="a model pulled into Ollama instead of a path")
+    a.add_argument("--ollama-url", default="http://localhost:11434")
+    a.add_argument("--manifest", action="store_true", help="also print each file's SHA-256 (folders)")
     a = sub.add_parser("db", help="database schema: upgrade, show the current revision, or write a new migration")
     a.add_argument("action", choices=["upgrade", "current", "revision", "app-grants"])
     a.add_argument("--role", default="verdictlog_app", help="for `app-grants`: the server's database role")
@@ -736,6 +760,10 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "db":
         return cmd_db(args)
+    if args.cmd == "model-digest":
+        if bool(args.path) == bool(args.ollama):
+            p.error("give a model file or folder, or --ollama MODEL")
+        return cmd_model_digest(args)
     if args.cmd == "reviewer":
         if args.action in ("verify-npi", "record-license") and not args.dry_run and not args.stream:
             p.error(f"{args.action} needs --stream (or --dry-run)")
@@ -744,10 +772,11 @@ def main(argv=None) -> int:
         from .integrations.mcp import run_proxy
         cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
         return run_proxy(cmd, args.stream, args.agent_id, args.model, args.model_version, args.fail_closed,
-                         args.subject, args.server_name)
+                         args.subject, args.server_name, model_digest=args.model_digest)
     if args.cmd == "mcp-server":
         from .integrations.mcp import run_server
-        return run_server(args.stream, args.agent_id, args.model, args.model_version)
+        return run_server(args.stream, args.agent_id, args.model, args.model_version,
+                          model_digest=args.model_digest)
     return cmd_admin(args)
 
 

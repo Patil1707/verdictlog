@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from ..client import Fingerprinter, Verdictlog
+from ..weights import normalize_digest
 
 log = logging.getLogger("verdictlog.integrations")
 
@@ -66,11 +67,20 @@ class Recorder:
     fingerprinter: Fingerprinter | None = None
     fail_closed: bool = False
     extra_attrs: dict[str, str] = field(default_factory=dict)
+    model_digest: str | None = None   # "sha256:..." of the weights behind `model` (verdictlog.weights)
+
+    def __post_init__(self):
+        if self.model_digest is not None:
+            self.model_digest = normalize_digest(self.model_digest)
 
     def ai_actor(self, model: str | None = None, model_version: str | None = None) -> dict:
-        return {"type": "ai", "id": safe_ref(self.agent_id, "agent"),
-                "model": safe_short(model or self.model),
-                "model_version": safe_short(model_version or self.model_version)}
+        actor = {"type": "ai", "id": safe_ref(self.agent_id, "agent"),
+                 "model": safe_short(model or self.model),
+                 "model_version": safe_short(model_version or self.model_version)}
+        # The digest belongs to the configured model: a call naming another model doesn't get it.
+        if self.model_digest and model in (None, self.model) and model_version in (None, self.model_version):
+            actor["model_digest"] = self.model_digest
+        return actor
 
     def _evidence(self, **values) -> dict:
         if not self.fingerprinter:

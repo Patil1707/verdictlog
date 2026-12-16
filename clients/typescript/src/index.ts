@@ -9,7 +9,7 @@
 import { createHmac, createHash, hkdfSync, randomUUID } from "node:crypto";
 
 export type Actor =
-  | { type: "ai"; id: string; model: string; model_version: string; role?: string }
+  | { type: "ai"; id: string; model: string; model_version: string; model_digest?: string; role?: string }
   | { type: "human"; id: string; role?: string }
   | { type: "system"; id: string; role?: string };
 

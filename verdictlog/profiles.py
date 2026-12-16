@@ -414,6 +414,28 @@ def describe(profile: Profile) -> dict:
                       for r in profile.rules]}
 
 
+WEIGHTS_CHANGED = ("AI recommendations under one model name and version came from different weights (a different "
+                   "actor.model_digest), so the label alone doesn't say which model decided. Can be a fine-tune, "
+                   "re-quantization or file swap without a version change. Lists the cases after the first digest.")
+
+
+def _model_digests(subjects: dict) -> tuple[dict, list[str]]:
+    """{"model version": {digest: cases}} for AI proposals that carry a model_digest, and the cases whose
+    digest differs from the first one seen for their label (in log order)."""
+    digests: dict[str, Counter] = {}
+    first: dict[str, str] = {}
+    changed = []
+    for s in subjects.values():
+        actor = (s["proposed"] or {}).get("actor") or {}
+        if not actor.get("model_digest"):
+            continue
+        label, d = f'{actor["model"]} {actor["model_version"]}', actor["model_digest"]
+        digests.setdefault(label, Counter())[d] += 1
+        if first.setdefault(label, d) != d:
+            changed.append(s["subject"])
+    return {k: dict(v) for k, v in digests.items()}, changed
+
+
 def summarize(profile: Profile, events: list[dict]) -> dict:
     subjects = group_subjects(events)
     finals = [s for s in subjects.values() if s["final"]]
@@ -432,6 +454,11 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
         hits = [s["subject"] for s in subjects.values() if rule.check(s)]
         findings.append({"rule": rule.key, "title": rule.title, "severity": rule.severity,
                          "reference": rule.reference, "description": rule.description, "count": len(hits), "subjects": hits[:200]})
+    digests, weight_changes = _model_digests(subjects)
+    if digests:   # only streams that record model digests get this check
+        findings.append({"rule": "model_weights_changed", "title": "Same model version, different weights",
+                         "severity": "medium", "reference": None, "description": WEIGHTS_CHANGED,
+                         "count": len(weight_changes), "subjects": weight_changes[:200]})
     return {
         "profile": profile.name, "profile_version": profile.version, "profile_tier": profile.tier,
         "profile_source": profile.source, "subjects": len(subjects), "finalized": len(finals),
@@ -443,6 +470,8 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
         "reviews_timed_by_ledger": len(ledger_ms),
         "median_ledger_review_ms": int(median(ledger_ms)) if ledger_ms else None,
         "model_versions": dict(versions),
+        "model_digests": digests,
+        "ai_proposals_with_model_digest": sum(sum(c.values()) for c in digests.values()),
         "reviews": sum(len(s["reviews"]) for s in subjects.values()),
         "signed_reviews": signed,
         "enrolled_reviewers": len(next(iter(subjects.values()))["ctx"]["keys"]) if subjects else 0,

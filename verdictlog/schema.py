@@ -20,6 +20,7 @@ Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Ref = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:/@-]+$")]
 Short = Annotated[str, Field(min_length=1, max_length=80)]
 Token = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_.-]+$")]
+ModelDigest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Decimal01 = Annotated[str, Field(pattern=r"^(0(\.\d{1,6})?|1(\.0{1,6})?)$")]
 Timestamp = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")]
 
@@ -70,11 +71,14 @@ class Actor(BaseModel):
     role: Token | None = None
     model: Short | None = None
     model_version: Short | None = None
+    model_digest: ModelDigest | None = None    # SHA-256 of the exact weights (see verdictlog.weights)
 
     @model_validator(mode="after")
     def _ai_has_model(self):
         if self.type == "ai" and not (self.model and self.model_version):
             raise ValueError("ai actors must name model and model_version")
+        if self.model_digest is not None and self.type != "ai":
+            raise ValueError("only ai actors carry a model_digest")
         return self
 
 

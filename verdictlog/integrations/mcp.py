@@ -48,11 +48,12 @@ def client_from_env() -> Verdictlog:
 
 
 def recorder_from_env(stream: str, agent_id: str, model: str | None, model_version: str | None,
-                      fail_closed: bool, client: Verdictlog | None = None) -> Recorder:
+                      fail_closed: bool, client: Verdictlog | None = None,
+                      model_digest: str | None = None) -> Recorder:
     secret = os.environ.get("VL_FINGERPRINT_SECRET")
     return Recorder(client=client or client_from_env(), stream=stream, agent_id=agent_id, model=model,
                     model_version=model_version, fingerprinter=Fingerprinter(secret) if secret else None,
-                    fail_closed=fail_closed)
+                    fail_closed=fail_closed, model_digest=model_digest)
 
 
 def _result_text(result: Any) -> str:
@@ -131,10 +132,11 @@ class RecordingProxy:
 
 
 def build_verdictlog_server(client: Verdictlog, stream: str, *, agent_id: str = "mcp-agent",
-                             model: str | None = None, model_version: str | None = None) -> MCPServer:
+                             model: str | None = None, model_version: str | None = None,
+                             model_digest: str | None = None) -> MCPServer:
     """An MCP server with tools for logging decisions and checking the record."""
     rec = Recorder(client=client, stream=stream, agent_id=agent_id, model=model, model_version=model_version,
-                   fail_closed=True)
+                   fail_closed=True, model_digest=model_digest)
     srv = MCPServer("verdictlog", version=__version__, instructions=(
         "Use record_decision to put each decision you make on the tamper-evident record, before acting on it. "
         "Never include names, dates of birth or other personal data: use a case reference as the subject."))
@@ -201,10 +203,11 @@ def build_verdictlog_server(client: Verdictlog, stream: str, *, agent_id: str = 
 
 
 def run_proxy(command: list[str], stream: str, agent_id: str, model: str | None, model_version: str | None,
-              fail_closed: bool, subject: str | None, server_name: str | None = None) -> int:
+              fail_closed: bool, subject: str | None, server_name: str | None = None,
+              model_digest: str | None = None) -> int:
     if not command:
         raise SystemExit("give the upstream server command after --, e.g. -- npx -y @modelcontextprotocol/server-memory")
-    rec = recorder_from_env(stream, agent_id, model, model_version, fail_closed)
+    rec = recorder_from_env(stream, agent_id, model, model_version, fail_closed, model_digest=model_digest)
     upstream = StdioServerParameters(command=command[0], args=command[1:])
 
     async def main():
@@ -215,7 +218,8 @@ def run_proxy(command: list[str], stream: str, agent_id: str, model: str | None,
     return 0
 
 
-def run_server(stream: str, agent_id: str, model: str | None, model_version: str | None) -> int:
+def run_server(stream: str, agent_id: str, model: str | None, model_version: str | None,
+               model_digest: str | None = None) -> int:
     build_verdictlog_server(client_from_env(), stream, agent_id=agent_id, model=model,
-                             model_version=model_version).run("stdio")
+                             model_version=model_version, model_digest=model_digest).run("stdio")
     return 0

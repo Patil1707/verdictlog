@@ -21,6 +21,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Guidance on open-source vs commercial split ([docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md)).
 - MCP tool annotations on the Verdictlog MCP server: `compliance_report` and `verify_log` are marked read-only; `record_decision` is marked append-only (not read-only, not destructive, not idempotent). All three are closed-world.
 - [PRIVACY.md](PRIVACY.md): what the software records, where data goes, and retention.
+- Model digests: `actor.model_digest` (`sha256:...`) records the exact weights behind an AI decision. `verdictlog.weights` and `verdictlog model-digest` compute it for a model file, a folder (a manifest of every file, including tokenizer and chat template) or a model in Ollama. The Recorder, the OpenAI, OpenAI Agents, LangChain and CrewAI integrations and the MCP server and proxy (`--model-digest`) take it; the report lists digests per model version and flags 'Same model version, different weights'; the console shows them. Spec section 1.2.
 - [examples/medgemma_prior_auth.py](examples/medgemma_prior_auth.py): a MedGemma 2 prior-authorization agent (via Ollama, or `--scripted` with no model) reading synthetic FHIR records through tools, with every call, recommendation and clinician sign-off recorded; an unreviewed AI denial is flagged.
 
 ## [0.1.0] - 2026-12-11

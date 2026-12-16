@@ -111,6 +111,27 @@ Retries are safe: each call carries an idempotency key. Use `log_batch` for up t
 
 Pass a purpose to keep fingerprints of different kinds of data unlinkable: `fp.digest(member_id, "member_id")` and `fp.digest(member_id, "claim_id")` use different keys derived from your secret (HKDF-SHA256), so the same value gives different fingerprints in different fields.
 
+### Record which model weights decided
+
+`model_version` is a label anyone can type: a fine-tune or a swapped file can keep it. Add the weights' SHA-256 and
+the record shows the exact model that decided:
+
+```bash
+verdictlog model-digest ./models/medgemma-2-e4b-it     # a model folder or file: prints sha256:...
+verdictlog model-digest --ollama medgemma2             # a model pulled into Ollama
+```
+
+```python
+from verdictlog.weights import weights_digest
+WEIGHTS = weights_digest("./models/medgemma-2-e4b-it")  # once, at startup: hashing large weights takes a while
+
+"actor": {"type": "ai", "id": "pa-agent", "model": "medgemma2", "model_version": "e4b", "model_digest": WEIGHTS},
+```
+
+The integrations below take `model_digest=` too (`--model-digest` for the MCP commands). The console shows each
+decision's digest, and the report lists the weights used under every model version and flags **"Same model version,
+different weights"** when one label covers more than one digest.
+
 ## Record agents automatically
 
 ### LangChain / LangGraph

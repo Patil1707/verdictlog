@@ -59,10 +59,11 @@ def _text(value: Any) -> str:
 class VerdictlogCrewRecorder:
     def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "crewai-agent",
                  subject: str | None = None, fingerprinter: Fingerprinter | None = None,
-                 fail_closed: bool = False, model: str | None = None, model_version: str | None = None):
+                 fail_closed: bool = False, model: str | None = None, model_version: str | None = None,
+                 model_digest: str | None = None):
         self.subject = subject or f"crew:{uuid.uuid4().hex[:12]}"
         self.recorder = Recorder(client=client, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, fingerprinter=fingerprinter,
+                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
                                  fail_closed=fail_closed, extra_attrs={"framework": "crewai"})
 
     def step_callback(self, step_output: Any) -> None:

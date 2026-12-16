@@ -5,6 +5,7 @@ calling: it can query a patient's FHIR record, read a coverage policy and cite
 what it used. This example lets it work three synthetic prior-authorization
 requests for a lumbar spine MRI, and records everything in Verdictlog:
 
+  - which model weights ran: the SHA-256 digest Ollama holds for the model,
   - every model call and every tool call (as keyed fingerprints, never the data),
   - the AI's recommendation, with the policy criteria it cites,
   - the clinician's signed review, the final decision and the member notice.
@@ -51,6 +52,7 @@ from verdictlog.client import Fingerprinter, Verdictlog, VerdictlogError
 from verdictlog.integrations.openai import VerdictlogOpenAI
 from verdictlog.reviewers import (ReviewerKey, credential_event, enrollment_event, evidence_viewed_event,
                                   license_check_event)
+from verdictlog.weights import ollama_digest, weights_digest
 
 POLICY = {
     "id": "MRI-LUMBAR", "version": "7",
@@ -202,13 +204,15 @@ def _reason(text) -> str:
 
 
 def run_demo(vl: Verdictlog, llm, *, model: str, model_version: str, stream: str, fp: Fingerprinter,
-             out=print, max_turns: int = 6) -> dict:
+             model_digest: str | None = None, out=print, max_turns: int = 6) -> dict:
     """Work cases A, B and C with `llm` (an OpenAI-style client), record everything in `stream`,
     and return {"cases": {letter: {...}}, "report": ..., "verified": bool}."""
     vl.create_stream(stream, profile="us.prior_auth.v2")
     agent = VerdictlogOpenAI(llm, vl, stream, agent_id="medgemma-pa-agent", fingerprinter=fp, fail_closed=True,
-                             model=model, model_version=model_version)
-    ai_actor = {"type": "ai", "id": "medgemma-pa-agent", "model": model, "model_version": model_version}
+                             model=model, model_version=model_version, model_digest=model_digest)
+    ai_actor = agent.recorder.ai_actor()    # model, version and, if known, the weights' digest
+    if model_digest:
+        out(f"Model weights: {model_digest}")
 
     # The reviewer, enrolled with her own signing key and checked (see examples/my_agent.py).
     dr_lee = ReviewerKey.generate()
@@ -339,6 +343,7 @@ def main() -> int:
 
     if args.scripted:
         llm, model, version = ScriptedMedGemma(), "medgemma2-scripted", "demo"
+        digest = weights_digest(__file__)   # the stand-in's "weights" are this script
     else:
         try:
             from openai import OpenAI
@@ -346,9 +351,15 @@ def main() -> int:
             sys.exit('The live mode talks to Ollama through the openai package: pip install openai '
                      '(or run with --scripted).')
         llm, model, version = OpenAI(base_url=args.ollama_url, api_key="ollama"), args.model, args.model
+        try:
+            digest = ollama_digest(args.model, args.ollama_url)   # which exact weights Ollama will run
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"Could not read {args.model} from Ollama ({e}). Is Ollama running, "
+                     f"and has `ollama pull {args.model}` finished?")
 
     try:
-        result = run_demo(vl, llm, model=model, model_version=version, stream=args.stream, fp=fp)
+        result = run_demo(vl, llm, model=model, model_version=version, stream=args.stream, fp=fp,
+                          model_digest=digest)
     except Exception as e:  # a missing model or a stopped server is the usual cause
         sys.exit(f"Demo stopped: {e}\nIs `verdictlog demo` running, and (without --scripted) "
                  f"has `ollama pull {args.model}` finished?")

@@ -249,14 +249,16 @@ def test_medgemma_example_records_and_flags_the_unreviewed_denial(ledger):
     vl = ledger["client"]()
     fp = Fingerprinter("test-fingerprint-secret-0123456789abcdef")
     lines = []
+    weights = "sha256:" + "5e" * 32
     result = ex.run_demo(vl, ex.ScriptedMedGemma(), model="medgemma2-scripted", model_version="demo",
-                         stream="medgemma-pa", fp=fp, out=lines.append)
+                         stream="medgemma-pa", fp=fp, model_digest=weights, out=lines.append)
     cases = result["cases"]
     assert result["verified"] is True
     assert (cases["A"]["proposed"], cases["A"]["final"], cases["A"]["findings"]) == ("approve", "approve", [])
     assert (cases["B"]["proposed"], cases["B"]["final"], cases["B"]["findings"]) == ("deny", "pend", [])
     assert cases["C"]["final"] == "deny" and cases["C"]["findings"] == ["Denial not decided by a licensed clinician"]
     assert result["report"]["human_overrides_of_ai"] == 1
+    assert result["report"]["model_digests"] == {"medgemma2-scripted demo": {weights: 3}}
 
     events = [r["entry"]["event"] for r in vl.records("medgemma-pa")]
     a = [e for e in events if e.get("subject") == cases["A"]["subject"]]
@@ -264,6 +266,8 @@ def test_medgemma_example_records_and_flags_the_unreviewed_denial(ledger):
     assert sorted(tools) == ["get_policy", "get_request", "search_fhir", "search_fhir", "search_fhir",
                              "submit_recommendation"]
     assert any(e["type"] == "action.executed" and e["attrs"].get("kind") == "llm_call" for e in a)
+    ai_events = [e for e in a if e["actor"]["type"] == "ai"]                # model calls, tool requests, proposal
+    assert ai_events and all(e["actor"]["model_digest"] == weights for e in ai_events)
     # the records themselves never reach the ledger, only keyed fingerprints of them
     text = json.dumps(events)
     assert "72148" not in text and "synthetic-a" not in text and "Radiculopathy" not in text

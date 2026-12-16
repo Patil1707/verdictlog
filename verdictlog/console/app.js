@@ -196,6 +196,8 @@ async function viewOverview(name) {
         : `<div class="empty">This profile has no rules.</div>`}
       <h2 style="margin-top:20px">AI model versions</h2>
       ${Object.keys(r.model_versions).length ? `<table>${Object.entries(r.model_versions).map(([v, c]) => `<tr><td class="mono">${esc(v)}</td><td>${c} cases</td></tr>`).join("")}</table>` : `<div class="hint">None recorded.</div>`}
+      ${r.model_digests && Object.keys(r.model_digests).length ? `<h2 style="margin-top:20px">Model weights <span class="hint">· ${r.ai_proposals_with_model_digest} cases with a digest</span></h2>
+        <table>${Object.entries(r.model_digests).flatMap(([v, ds]) => Object.entries(ds).map(([d, c]) => `<tr><td class="mono">${esc(v)}</td><td class="mono" title="${esc(d)}">${esc(d.slice(7, 23))}…</td><td>${c} cases</td></tr>`)).join("")}</table>` : ""}
     </div>
     <div class="card">
       <h2>Latest checkpoint</h2>
@@ -219,7 +221,8 @@ async function viewOverview(name) {
 }
 
 function actorText(a) {
-  if (a.type === "ai") return `AI · ${esc(a.model)} ${esc(a.model_version)}`;
+  if (a.type === "ai") return `AI · ${esc(a.model)} ${esc(a.model_version)}${a.model_digest
+    ? ` <span class="mono hint" title="weights ${esc(a.model_digest)}">${esc(a.model_digest.slice(7, 19))}</span>` : ""}`;
   if (a.type === "human") return `${esc(a.role || "human")} · ${esc(a.id)}`;
   return `system · ${esc(a.id)}`;
 }

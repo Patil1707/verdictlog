@@ -11,7 +11,7 @@ An event describes one step of an AI-assisted decision.
 | `spec` | `"verdictlog.event/v1"` | added by the server | |
 | `type` | `decision.proposed` / `decision.reviewed` / `decision.finalized` / `decision.notified` / `action.requested` / `action.executed` / `review.evidence_viewed` / `reviewer.enrolled` / `credential.verified` | yes | `action.requested` is logged before a tool runs, `action.executed` after. The last three are described in 1.1 |
 | `subject` | string, `[A-Za-z0-9._:/@-]{1,128}` | yes | Pseudonymous case reference. MUST NOT contain personal data. |
-| `actor` | `{type: ai\|human\|system, id, role?, model?, model_version?}` | yes | `ai` actors MUST include `model` and `model_version`. |
+| `actor` | `{type: ai\|human\|system, id, role?, model?, model_version?, model_digest?}` | yes | `ai` actors MUST include `model` and `model_version`. `model_digest` is OPTIONAL and only allowed on `ai` actors: `sha256:` and 64 lowercase hex digits naming the exact weights (see 1.2). |
 | `outcome` | token | for proposed, reviewed and finalized | The profile restricts the allowed values. |
 | `policy` | `{id, version}` | no | The rule or policy that was applied. |
 | `confidence` | decimal string 0–1 | no | Strings, not floats. |
@@ -23,6 +23,16 @@ An event describes one step of an AI-assisted decision.
 | `attestation` | `{alg: "ed25519", ...}` or `{alg: "webauthn", ...}` | no | A reviewer's own signature; only on `decision.reviewed` (see 1.1). |
 
 Unknown fields are rejected. A `decision.reviewed` event MUST have a human actor. Text MUST be valid Unicode (no lone surrogates).
+
+### 1.2 Model digests
+
+`model` and `model_version` are labels; `actor.model_digest` names the bytes. Clients SHOULD compute it as:
+
+- a single model file (for example `.gguf`): `sha256:` + the SHA-256 of the file;
+- a model folder (for example a Hugging Face snapshot): every regular file under it, following links and skipping files and folders whose names start with `.`; for each, the line `<lowercase hex SHA-256 of the file>  <path relative to the folder, with "/">` and a newline (`\n`); the lines sorted by path (as Unicode code points) and concatenated as UTF-8; `sha256:` + the SHA-256 of that text. The folder's tokenizer, chat template and configuration count, since they change behaviour too;
+- a runtime's own content address when the runtime pins the model by one, for example the digest Ollama reports for a model in `/api/tags` (the SHA-256 of its manifest, which names every layer by SHA-256).
+
+A report SHOULD point out AI recommendations made under the same `model` and `model_version` with different digests.
 
 ### 1.1 Proof of clinical review
 

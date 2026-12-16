@@ -73,7 +73,8 @@ class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
     def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "openai-agent",
                  subject: str | None = None, fingerprinter: Fingerprinter | None = None,
                  record_model_calls: bool = True, fail_closed: bool = False,
-                 model: str | None = None, model_version: str | None = None):
+                 model: str | None = None, model_version: str | None = None,
+                 model_digest: str | None = None):
         try:
             super().__init__()
         except TypeError:
@@ -81,7 +82,7 @@ class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
         self.subject = subject or f"run:{uuid.uuid4().hex[:12]}"
         self.record_model_calls = record_model_calls
         self.recorder = Recorder(client=client, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, fingerprinter=fingerprinter,
+                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
                                  fail_closed=fail_closed, extra_attrs={"framework": "openai-agents"})
         self._tools: dict[str, dict] = {}
         self._llms: dict[int, dict] = {}
