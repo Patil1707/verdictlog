@@ -21,6 +21,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Guidance on open-source vs commercial split ([docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md)).
 - MCP tool annotations on the Verdictlog MCP server: `compliance_report` and `verify_log` are marked read-only; `record_decision` is marked append-only (not read-only, not destructive, not idempotent). All three are closed-world.
 - [PRIVACY.md](PRIVACY.md): what the software records, where data goes, and retention.
+- [examples/medgemma_prior_auth.py](examples/medgemma_prior_auth.py): a MedGemma 2 prior-authorization agent (via Ollama, or `--scripted` with no model) reading synthetic FHIR records through tools, with every call, recommendation and clinician sign-off recorded; an unreviewed AI denial is flagged.
 
 ## [0.1.0] - 2026-12-11
 

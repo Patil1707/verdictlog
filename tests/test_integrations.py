@@ -1,5 +1,6 @@
 """LangChain and MCP plug-ins, end to end against a real (in-process) ledger."""
 from _db import db_url  # noqa: E402
+import json
 import anyio
 import pytest
 from fastapi.testclient import TestClient
@@ -26,7 +27,8 @@ def ledger(tmp_path):
     Base.metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as s:
         org = service.create_org(s, "acme", "Acme")
-        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin",
+                                              "reviewers:admin"])
         s.commit()
     tc = TestClient(app, headers={"Authorization": f"Bearer {key}"})
     assert tc.post("/v1/streams", json={"name": STREAM, "profile": "generic.v1"}).status_code == 201
@@ -229,3 +231,39 @@ def test_client_creates_streams_once(ledger):
     assert [s["name"] for s in vl.streams()].count("my-agent") == 1
     with pytest.raises(VerdictlogError):
         vl.create_stream("my-agent", exist_ok=False)
+
+
+# ---------------------------------------------------------------- MedGemma 2 example
+def _load_example(name):
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "examples" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"example_{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_medgemma_example_records_and_flags_the_unreviewed_denial(ledger):
+    ex = _load_example("medgemma_prior_auth")
+    vl = ledger["client"]()
+    fp = Fingerprinter("test-fingerprint-secret-0123456789abcdef")
+    lines = []
+    result = ex.run_demo(vl, ex.ScriptedMedGemma(), model="medgemma2-scripted", model_version="demo",
+                         stream="medgemma-pa", fp=fp, out=lines.append)
+    cases = result["cases"]
+    assert result["verified"] is True
+    assert (cases["A"]["proposed"], cases["A"]["final"], cases["A"]["findings"]) == ("approve", "approve", [])
+    assert (cases["B"]["proposed"], cases["B"]["final"], cases["B"]["findings"]) == ("deny", "pend", [])
+    assert cases["C"]["final"] == "deny" and cases["C"]["findings"] == ["Denial not decided by a licensed clinician"]
+    assert result["report"]["human_overrides_of_ai"] == 1
+
+    events = [r["entry"]["event"] for r in vl.records("medgemma-pa")]
+    a = [e for e in events if e.get("subject") == cases["A"]["subject"]]
+    tools = [e["attrs"]["tool"] for e in a if e["type"] == "action.requested"]
+    assert sorted(tools) == ["get_policy", "get_request", "search_fhir", "search_fhir", "search_fhir",
+                             "submit_recommendation"]
+    assert any(e["type"] == "action.executed" and e["attrs"].get("kind") == "llm_call" for e in a)
+    # the records themselves never reach the ledger, only keyed fingerprints of them
+    text = json.dumps(events)
+    assert "72148" not in text and "synthetic-a" not in text and "Radiculopathy" not in text

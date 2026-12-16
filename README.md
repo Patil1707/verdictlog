@@ -61,6 +61,22 @@ set VL_API_KEY=vl_...        # the key the demo printed (PowerShell: $env:VL_API
 python examples/my_agent.py
 ```
 
+### A MedGemma 2 agent on the record
+
+[examples/medgemma_prior_auth.py](examples/medgemma_prior_auth.py) runs Google's open medical model
+[MedGemma 2](https://research.google/blog/introducing-medgemma-2-our-most-capable-open-model-for-health-ai-developers/)
+as a prior-authorization agent. It reads three synthetic requests through FHIR tools and recommends a decision for
+each, citing the policy criteria. Every model call, tool call and recommendation is recorded as fingerprints, and
+the record shows a clinician signing off on case A, overruling the AI on case B, and, on case C, a workflow that
+lets the AI's denial through with no clinician. Verdictlog flags that last one. MedGemma's own usage policy rules
+out automated decisions in healthcare and insurance.
+
+```bash
+python examples/medgemma_prior_auth.py --scripted   # no model needed: a scripted stand-in
+ollama pull medgemma2 && pip install openai          # then the real model, run locally through Ollama:
+python examples/medgemma_prior_auth.py
+```
+
 To see tampering caught, two scripts play a dishonest insider against the demo's database (each has `--undo`):
 
 - [examples/insider_edit.py](examples/insider_edit.py) rewrites a 35-second review as 6 minutes. The database
