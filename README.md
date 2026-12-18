@@ -511,7 +511,7 @@ Exit code `1` if any expected subject is missing.
 
 ## Open source vs commercial
 
-See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md): open the proof engine and adapters; keep hosted multi-tenant cloud, managed witnesses, and vertical compliance workflows as the product.
+Verdictlog is one product with an open core. This repository is its proof layer: the ledger, the verifiers, the witness and the adapters, open so that anyone can check the records without trusting whoever runs them. The commercial product builds on it: a prior-authorization review desk where AI prepares each case and a licensed clinician decides, with maintained state rule packs, a hosted ledger and managed witnesses, priced per completed case. See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md) for what stays open.
 
 ## CI verification
 
@@ -559,7 +559,7 @@ Coming next:
 - Faster proofs for very large logs (stored Merkle nodes)
 - Per-customer signing keys
 - A completeness report: compare case counts with claims systems and the prior-auth metrics payers publish
-- npm publish for `@verdictlog/client`; OpenAI Agents SDK native hooks
+- npm publish for `@verdictlog/client`
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

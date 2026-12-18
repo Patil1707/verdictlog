@@ -28,16 +28,21 @@ Ship these under Apache-2.0 so builders and auditors can trust the math:
 | Vertical compliance console (prior-auth ops, auditor seats, BAA) | Workflow product, not a library |
 | SOC 2 / HIPAA / support / on-call | Buyers pay for assurance |
 | Customer-specific rule packs with legal review | Services + liability |
-| Per-tenant billing, usage metering, admin APIs | SaaS layer |
+| Per-case billing, usage metering, admin APIs | Priced per completed case, not per seat |
 
 **Rule of thumb:** if the buyer is compliance/legal and the deliverable is a
 workflow or a guarantee, charge for it.
 
-## Practical split for a startup
+## One product, open where it must be
 
-1. **OSS engine** (this repo) → GitHub stars, integrator PRs, “we can verify offline.”
-2. **Cloud** → `verdictlog.com` ledger + witnesses you operate, with org isolation.
-3. **Vertical app** → prior-auth / claims console on top of the same API.
+Verdictlog is sold as one product: prior-authorization cases prepared by AI, decided by a licensed
+clinician and proven in the ledger. It has three layers:
+
+1. **The proof** (this repo, open) → the ledger, verifiers and witness, so buyers, auditors and
+   courts can check the records offline without trusting us.
+2. **The rules** (commercial) → state and federal rule packs kept current, plugged in as packages.
+3. **The work** (commercial) → the review desk and hosted ledger with managed witnesses, on top of
+   the same API.
 
 Do **not** open-source the hosted control plane “for growth.” Competitors will
 rehost it; you will still own support burden. Do open-source verifiers and
