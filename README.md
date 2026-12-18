@@ -94,17 +94,20 @@ To see tampering caught, two scripts play a dishonest insider against the demo's
 from verdictlog.client import Verdictlog, Fingerprinter
 
 vl = Verdictlog(api_key="vl_...", base_url="http://localhost:8030")
-fp = Fingerprinter(secret=MY_32_BYTE_SECRET)          # keep this secret on your side
+fp = Fingerprinter(secret=MY_32_BYTE_SECRET)  # keep this secret on your side
 
-vl.log("prior-auth", {
-    "type": "decision.proposed",
-    "subject": "case-8812",                             # a pseudonymous reference, never a name
-    "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
-    "outcome": "deny",
-    "policy": {"id": "LS-MRI", "version": "3"},
-    "confidence": "0.88",
-    "evidence": {"clinical_inputs": fp.digest(chart_text)},   # fingerprint, not the data
-})
+vl.log(
+    "prior-auth",
+    {
+        "type": "decision.proposed",
+        "subject": "case-8812",  # a pseudonymous reference, never a name
+        "actor": {"type": "ai", "id": "pa-agent", "model": "pa-model", "model_version": "2.4"},
+        "outcome": "deny",
+        "policy": {"id": "LS-MRI", "version": "3"},
+        "confidence": "0.88",
+        "evidence": {"clinical_inputs": fp.digest(chart_text)},  # fingerprint, not the data
+    },
+)
 ```
 
 Retries are safe: each call carries an idempotency key. Use `log_batch` for up to 500 events at once.
@@ -146,9 +149,10 @@ from verdictlog.integrations.langchain import VerdictlogCallbackHandler
 
 handler = VerdictlogCallbackHandler(
     Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
-    stream="support-agent", agent_id="support-agent",
+    stream="support-agent",
+    agent_id="support-agent",
     fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
-    fail_closed=True,          # a tool does not run if its request can't be recorded
+    fail_closed=True,  # a tool does not run if its request can't be recorded
 )
 agent.invoke({"messages": [...]}, config={"callbacks": [handler]})
 ```
@@ -167,9 +171,12 @@ from verdictlog.client import Verdictlog, Fingerprinter
 from verdictlog.integrations.openai import VerdictlogOpenAI
 
 vl = VerdictlogOpenAI(
-    OpenAI(), Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
-    stream="support-agent", agent_id="support-bot",
-    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET), fail_closed=True,
+    OpenAI(),
+    Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
+    stream="support-agent",
+    agent_id="support-bot",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
+    fail_closed=True,
 )
 resp = vl.chat.completions.create(
     model="gpt-4.1-mini",
@@ -192,7 +199,8 @@ from verdictlog.integrations.crewai import VerdictlogCrewRecorder
 
 rec = VerdictlogCrewRecorder(
     Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
-    stream="claims-crew", subject="case-8812",
+    stream="claims-crew",
+    subject="case-8812",
     fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
 )
 crew = Crew(agents=[...], tasks=[...], step_callback=rec.step_callback, task_callback=rec.task_callback)
@@ -211,8 +219,10 @@ from verdictlog.integrations.openai_agents import VerdictlogRunHooks
 
 hooks = VerdictlogRunHooks(
     Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
-    stream="support-agent", subject="case-8812",
-    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET), fail_closed=True,
+    stream="support-agent",
+    subject="case-8812",
+    fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
+    fail_closed=True,
 )
 result = await Runner.run(agent, "Refund order A1", hooks=hooks)
 ```
@@ -225,7 +235,8 @@ from verdictlog.integrations.fastapi import VerdictlogMiddleware
 app.add_middleware(
     VerdictlogMiddleware,
     client=Verdictlog(api_key="vl_...", base_url="http://localhost:8030"),
-    stream="api-actions", paths=["/v1/tools/"],
+    stream="api-actions",
+    paths=["/v1/tools/"],
     fingerprinter=Fingerprinter(MY_32_BYTE_SECRET),
 )
 ```
@@ -399,12 +410,31 @@ verdictlog reviewer record-license --stream prior-auth --reviewer-id ph-101 --st
 from verdictlog.reviewers import ReviewerKey, evidence_viewed_event
 
 key = ReviewerKey.from_private_hex(stored_on_device)
-vl.log("prior-auth", evidence_viewed_event("case-8812", "ph-101", "physician",
-                                           {"clinical_notes": fp.digest(notes, "clinical_notes")}, duration_ms=240_000))
-vl.log("prior-auth", key.sign({"type": "decision.reviewed", "subject": "case-8812", "outcome": "deny",
-                               "duration_ms": 410_000, "occurred_at": "2026-12-11T15:04:05Z",
-                               "actor": {"type": "human", "id": "ph-101", "role": "physician"}},
-                              org="acme-health", stream="prior-auth"))
+vl.log(
+    "prior-auth",
+    evidence_viewed_event(
+        "case-8812",
+        "ph-101",
+        "physician",
+        {"clinical_notes": fp.digest(notes, "clinical_notes")},
+        duration_ms=240_000,
+    ),
+)
+vl.log(
+    "prior-auth",
+    key.sign(
+        {
+            "type": "decision.reviewed",
+            "subject": "case-8812",
+            "outcome": "deny",
+            "duration_ms": 410_000,
+            "occurred_at": "2026-12-11T15:04:05Z",
+            "actor": {"type": "human", "id": "ph-101", "role": "physician"},
+        },
+        org="acme-health",
+        stream="prior-auth",
+    ),
+)
 ```
 
 `us.prior_auth.v2` only counts a clinical review that agrees with the final denial (a signed "approve" never covers a "deny"). It flags a denial when that review is **unsigned**, the reviewer had **no current NPI check**, **no current licence check** (in the case's state, when the decision carries `attrs.jurisdiction`), or **opened no evidence** first; when the denial was **finalized against the clinician's last review**; when **no review time** was recorded; and when an event was **recorded more than 48 hours after it says it happened** (a late batch, or backdating: the ledger can vouch only for when it received each event). A short review is reported as a signal to look closer, not as proof of a bad review.

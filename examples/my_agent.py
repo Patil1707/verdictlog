@@ -26,14 +26,20 @@ my-agent-receipts.jsonl; `verdictlog verify-receipts` later proves the log still
 Then it prints what Verdictlog found. Run it again and it adds five new cases.
 Everything here is synthetic: never send real patient data to a demo.
 """
+
 import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 
 from verdictlog.client import Fingerprinter, Verdictlog
-from verdictlog.reviewers import (ReviewerKey, credential_event, enrollment_event, evidence_viewed_event,
-                                  license_check_event)
+from verdictlog.reviewers import (
+    ReviewerKey,
+    credential_event,
+    enrollment_event,
+    evidence_viewed_event,
+    license_check_event,
+)
 
 API_KEY = os.environ.get("VL_API_KEY") or sys.exit("Set VL_API_KEY to the API key `verdictlog demo` printed.")
 BASE_URL = os.environ.get("VL_BASE_URL", "http://localhost:8030")
@@ -41,31 +47,48 @@ STREAM = "my-agent"
 
 RECEIPTS = "my-agent-receipts.jsonl"
 
-vl = Verdictlog(api_key=API_KEY, base_url=BASE_URL, receipts=RECEIPTS)   # keeps every signed receipt
+vl = Verdictlog(api_key=API_KEY, base_url=BASE_URL, receipts=RECEIPTS)  # keeps every signed receipt
 vl.create_stream(STREAM, profile="us.prior_auth.v2")
 
 # Patient details never leave your side: Verdictlog stores keyed fingerprints of them.
 # In production, load a long random secret from your own secret store.
-fp = Fingerprinter(secret="replace-me-with-your-own-32-byte-secret")
+fp = Fingerprinter(secret="replace-me-with-your-own-32-byte-secret")  # noqa: S106 - placeholder for the demo
 
 # Enrol the reviewer. In production her key lives on her device (or is a passkey), and your
 # credentialing team checks her NPI (verdictlog.reviewers.lookup_npi) and her state licence.
 dr_lee = ReviewerKey.generate()
 npi = "1234567893"  # a format-valid example NPI, not a real clinician
 now = datetime.now(timezone.utc)
-vl.log_batch(STREAM, [
-    enrollment_event("dr-lee", dr_lee.public_hex, "physician", npi=npi),
-    license_check_event("dr-lee", "CA", "A123456", "active", source="example-state-board",
-                        license_expires=(now + timedelta(days=400)).date().isoformat(),
-                        evidence_sha256=fp.digest("board record for dr-lee")),
-    credential_event("dr-lee", npi, {"found": True, "enumeration_type": "NPI-1", "status": "A",
-                                     "taxonomies": [{"code": "207R00000X", "primary": True,
-                                                     "state": "CA", "license": "A123456"}]},
-                     license_state="CA", source="example-registry"),
-])
+vl.log_batch(
+    STREAM,
+    [
+        enrollment_event("dr-lee", dr_lee.public_hex, "physician", npi=npi),
+        license_check_event(
+            "dr-lee",
+            "CA",
+            "A123456",
+            "active",
+            source="example-state-board",
+            license_expires=(now + timedelta(days=400)).date().isoformat(),
+            evidence_sha256=fp.digest("board record for dr-lee"),
+        ),
+        credential_event(
+            "dr-lee",
+            npi,
+            {
+                "found": True,
+                "enumeration_type": "NPI-1",
+                "status": "A",
+                "taxonomies": [{"code": "207R00000X", "primary": True, "state": "CA", "license": "A123456"}],
+            },
+            license_state="CA",
+            source="example-registry",
+        ),
+    ],
+)
 
 run = time.strftime("%H%M%S")
-moment = iter(range(0, 10_000))
+moment = iter(range(10_000))
 an_hour_ago = now - timedelta(hours=1)
 
 
@@ -79,37 +102,77 @@ def live() -> str:
 
 
 def ai_proposes(case: str, when=at) -> None:
-    vl.log(STREAM, {
-        "type": "decision.proposed", "subject": case, "outcome": "deny", "occurred_at": when(),
-        "actor": {"type": "ai", "id": "my-pa-agent", "model": "my-model", "model_version": "1.0"},
-        "policy": {"id": "MRI-LUMBAR", "version": "7"}, "confidence": "0.86",
-        "reasons": ["conservative therapy not documented"],
-        "evidence": {"clinical_inputs": fp.digest(f"chart text for {case}")},
-        "attrs": {"jurisdiction": "CA"},
-    })
+    vl.log(
+        STREAM,
+        {
+            "type": "decision.proposed",
+            "subject": case,
+            "outcome": "deny",
+            "occurred_at": when(),
+            "actor": {"type": "ai", "id": "my-pa-agent", "model": "my-model", "model_version": "1.0"},
+            "policy": {"id": "MRI-LUMBAR", "version": "7"},
+            "confidence": "0.86",
+            "reasons": ["conservative therapy not documented"],
+            "evidence": {"clinical_inputs": fp.digest(f"chart text for {case}")},
+            "attrs": {"jurisdiction": "CA"},
+        },
+    )
 
 
 def clinician_decides(case: str, outcome: str, seconds: int, when=at, really_took: float = 0) -> None:
-    vl.log(STREAM, evidence_viewed_event(case, "dr-lee", "physician",
-                                         {"clinical_notes": fp.digest(f"notes for {case}")},
-                                         duration_ms=seconds * 1000 // 2, occurred_at=when()))
+    vl.log(
+        STREAM,
+        evidence_viewed_event(
+            case,
+            "dr-lee",
+            "physician",
+            {"clinical_notes": fp.digest(f"notes for {case}")},
+            duration_ms=seconds * 1000 // 2,
+            occurred_at=when(),
+        ),
+    )
     time.sleep(really_took)
-    review = {"type": "decision.reviewed", "subject": case, "outcome": outcome, "occurred_at": when(),
-              "duration_ms": seconds * 1000, "actor": {"type": "human", "id": "dr-lee", "role": "physician"}}
-    org = vl.prepare(STREAM, review)["org"]          # the signature binds the organization and stream
+    review = {
+        "type": "decision.reviewed",
+        "subject": case,
+        "outcome": outcome,
+        "occurred_at": when(),
+        "duration_ms": seconds * 1000,
+        "actor": {"type": "human", "id": "dr-lee", "role": "physician"},
+    }
+    org = vl.prepare(STREAM, review)["org"]  # the signature binds the organization and stream
     vl.log(STREAM, dr_lee.sign(review, org, STREAM))  # only Dr. Lee's key can produce this
     finish(case, outcome, {"type": "human", "id": "dr-lee", "role": "physician"}, when)
 
 
 def finish(case: str, outcome: str, actor: dict, when=at) -> None:
-    vl.log(STREAM, {"type": "decision.finalized", "subject": case, "outcome": outcome, "occurred_at": when(),
-                    "actor": actor})
-    vl.log(STREAM, {"type": "decision.notified", "subject": case, "occurred_at": when(),
-                    "actor": {"type": "system", "id": "letters"}})
+    vl.log(
+        STREAM,
+        {
+            "type": "decision.finalized",
+            "subject": case,
+            "outcome": outcome,
+            "occurred_at": when(),
+            "actor": actor,
+        },
+    )
+    vl.log(
+        STREAM,
+        {
+            "type": "decision.notified",
+            "subject": case,
+            "occurred_at": when(),
+            "actor": {"type": "system", "id": "letters"},
+        },
+    )
 
 
-cases = {f"case-{run}-{n}": label for n, label in enumerate(
-    ["clean", "no clinician", "rubber stamp", "human override", "claims 8 min, took 3 s"], start=1)}
+cases = {
+    f"case-{run}-{n}": label
+    for n, label in enumerate(
+        ["clean", "no clinician", "rubber stamp", "human override", "claims 8 min, took 3 s"], start=1
+    )
+}
 c1, c2, c3, c4, c5 = cases
 for case in (c1, c2, c3, c4):
     ai_proposes(case)
@@ -128,9 +191,13 @@ print(f"\nRecorded {len(cases)} cases in '{STREAM}'. What Verdictlog found for t
 for case, label in cases.items():
     hits = [f["title"] for f in report["findings"] if case in f["subjects"]]
     print(f"  {case}  ({label}): " + ("; ".join(hits) if hits else "no findings"))
-print(f"\nWhole stream: {report['subjects']} cases, {report['human_overrides_of_ai']} human override(s) of the AI, "
-      f"{report['signed_reviews']}/{report['reviews']} reviews signed.")
+print(
+    f"\nWhole stream: {report['subjects']} cases, {report['human_overrides_of_ai']} human override(s) of the AI, "
+    f"{report['signed_reviews']}/{report['reviews']} reviews signed."
+)
 print(f"\nSee it in the console:  {BASE_URL}/console/#/s/{STREAM}")
 print(f"Check it yourself:      verdictlog verify --base {BASE_URL} --stream {STREAM} --api-key <your key>")
-print(f"\nKept the ledger's signed receipt for every record in {RECEIPTS}. Prove the log still holds them all:")
+print(
+    f"\nKept the ledger's signed receipt for every record in {RECEIPTS}. Prove the log still holds them all:"
+)
 print(f"  verdictlog verify-receipts --base {BASE_URL} --api-key <your key> --receipts {RECEIPTS}\n")

@@ -7,6 +7,7 @@ entry_hash = SHA-256(entry)        -> links the hash chain (prev_hash)
 leaf_hash  = SHA-256(0x00 || entry) -> Merkle leaf (RFC 6962)
 signature  = Ed25519(entry_hash bytes)
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -71,8 +72,16 @@ def create_api_key(s: Session, org: Org, scopes: list[str], label: str = "") -> 
         raise ValueError(f"unknown or empty scopes: {sorted(bad)}; valid: {sorted(SCOPES)}")
     prefix = secrets.token_hex(6)
     secret = secrets.token_urlsafe(32)
-    s.add(ApiKey(org_id=org.id, prefix=prefix, secret_hash=sha256_hex(secret.encode()), scopes=sorted(set(scopes)),
-                 label=label, created_at=utcnow()))
+    s.add(
+        ApiKey(
+            org_id=org.id,
+            prefix=prefix,
+            secret_hash=sha256_hex(secret.encode()),
+            scopes=sorted(set(scopes)),
+            label=label,
+            created_at=utcnow(),
+        )
+    )
     s.flush()
     return f"vl_{prefix}_{secret}"
 
@@ -86,7 +95,8 @@ def authenticate(s: Session, token: str) -> tuple[Org, ApiKey] | None:
         return None
     if not hmac.compare_digest(key.secret_hash, sha256_hex(m.group(2).encode())):
         return None
-    return s.get(Org, key.org_id), key
+    org = s.get(Org, key.org_id)
+    return (org, key) if org is not None else None
 
 
 def revoke_api_key(s: Session, prefix: str) -> bool:
@@ -135,14 +145,27 @@ def validate_event(stream: Stream, raw: dict, org_slug: str) -> Event:
 
 
 def _enrollments(s: Session, stream: Stream, reviewer_id: str) -> list[dict]:
-    rows = s.scalars(select(Record.entry_json).where(
-        Record.stream_id == stream.id, Record.event_type == "reviewer.enrolled", Record.subject == reviewer_id)
-        .order_by(Record.seq))
+    rows = s.scalars(
+        select(Record.entry_json)
+        .where(
+            Record.stream_id == stream.id,
+            Record.event_type == "reviewer.enrolled",
+            Record.subject == reviewer_id,
+        )
+        .order_by(Record.seq)
+    )
     return [json.loads(r)["event"].get("attrs", {}) for r in rows]
 
 
-def _check_signed_review(s: Session, org: Org, stream: Stream, payload: dict, digest: str,
-                         batch_enrolled: dict[str, list[dict]], batch_digests: set[str]) -> None:
+def _check_signed_review(
+    s: Session,
+    org: Org,
+    stream: Stream,
+    payload: dict,
+    digest: str,
+    batch_enrolled: dict[str, list[dict]],
+    batch_digests: set[str],
+) -> None:
     """A signed review is accepted only if a key enrolled for that reviewer earlier in this stream
     verifies it, and only once. Otherwise one ordinary write key could add a signature the
     independent verifier must reject, and the append-only log would fail verification for good."""
@@ -153,14 +176,28 @@ def _check_signed_review(s: Session, org: Org, stream: Stream, payload: dict, di
     problems = [attestation_problem(payload, org.slug, stream.name, a) for a in enrolled]
     if all(problems):
         raise ValueError(f"reviewer signature rejected: {problems[-1]}")
-    if digest in batch_digests or s.scalars(select(Record.id).where(
-            Record.stream_id == stream.id, Record.subject == payload["subject"],
-            Record.event_type == "decision.reviewed", Record.request_digest == digest)).first():
+    if (
+        digest in batch_digests
+        or s.scalars(
+            select(Record.id).where(
+                Record.stream_id == stream.id,
+                Record.subject == payload["subject"],
+                Record.event_type == "decision.reviewed",
+                Record.request_digest == digest,
+            )
+        ).first()
+    ):
         raise ConflictError("this signed review is already recorded")
 
 
-def append(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: list[dict],
-           idempotency_keys: list[str | None] | None = None) -> list[tuple[Record, bool]]:
+def append(
+    s: Session,
+    keys: KeyRing,
+    org: Org,
+    stream_name: str,
+    raw_events: list[dict],
+    idempotency_keys: list[str | None] | None = None,
+) -> list[tuple[Record, bool]]:
     """Validate then append events atomically. Returns [(record, created)].
 
     An idempotency key seen before returns the original record (created=False);
@@ -177,20 +214,30 @@ def append(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: li
             raise
 
 
-def _append_locked(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_events: list[dict],
-                   idempotency_keys: list[str | None]) -> list[tuple[Record, bool]]:
+def _append_locked(
+    s: Session,
+    keys: KeyRing,
+    org: Org,
+    stream_name: str,
+    raw_events: list[dict],
+    idempotency_keys: list[str | None],
+) -> list[tuple[Record, bool]]:
     stream = get_stream(s, org, stream_name, lock=True)
     events = [validate_event(stream, r, org.slug) for r in raw_events]
     out: list[tuple[Record, bool]] = []
     seen: dict[str, Record] = {}
     batch_enrolled: dict[str, list[dict]] = {}
     batch_digests: set[str] = set()
-    for ev, ikey in zip(events, idempotency_keys):
+    for ev, ikey in zip(events, idempotency_keys, strict=False):
         payload = ev.payload()
         digest = sha256_hex(canonical_bytes(payload))
         if ikey:
-            prior = seen.get(ikey) or s.scalars(select(Record).where(
-                Record.stream_id == stream.id, Record.idempotency_key == ikey)).first()
+            prior = (
+                seen.get(ikey)
+                or s.scalars(
+                    select(Record).where(Record.stream_id == stream.id, Record.idempotency_key == ikey)
+                ).first()
+            )
             if prior:
                 if prior.request_digest != digest:
                     raise ConflictError(f"idempotency key '{ikey}' was already used for a different event")
@@ -203,19 +250,37 @@ def _append_locked(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_ev
             batch_enrolled.setdefault(ev.subject, []).append(payload.get("attrs", {}))
         now = utcnow()
         kid = keys.active.key_id
-        entry = {"v": 1, "org": org.slug, "stream": stream.name, "seq": stream.head_seq + 1,
-                 "received_at": rfc3339(now), "prev_hash": stream.head_hash, "key_id": kid, "event": payload}
+        entry = {
+            "v": 1,
+            "org": org.slug,
+            "stream": stream.name,
+            "seq": (seq := stream.head_seq + 1),
+            "received_at": rfc3339(now),
+            "prev_hash": stream.head_hash,
+            "key_id": kid,
+            "event": payload,
+        }
         data = canonical_bytes(entry)
         entry_hash = sha256_hex(data)
         signed_kid, sig = keys.sign(bytes.fromhex(entry_hash))
         if signed_kid != kid:
             raise RuntimeError("signing key rotated mid-write; retry")
-        rec = Record(stream_id=stream.id, seq=entry["seq"], subject=ev.subject, event_type=ev.type,
-                     received_at=now, idempotency_key=ikey, request_digest=digest,
-                     entry_json=data.decode("utf-8"), entry_hash=entry_hash,
-                     leaf_hash=merkle.leaf_hash(data).hex(), key_id=kid, signature=sig)
+        rec = Record(
+            stream_id=stream.id,
+            seq=entry["seq"],
+            subject=ev.subject,
+            event_type=ev.type,
+            received_at=now,
+            idempotency_key=ikey,
+            request_digest=digest,
+            entry_json=data.decode("utf-8"),
+            entry_hash=entry_hash,
+            leaf_hash=merkle.leaf_hash(data).hex(),
+            key_id=kid,
+            signature=sig,
+        )
         s.add(rec)
-        stream.head_seq, stream.head_hash = entry["seq"], entry_hash
+        stream.head_seq, stream.head_hash = seq, entry_hash
         if ikey:
             seen[ikey] = rec
         out.append((rec, True))
@@ -228,26 +293,45 @@ def _append_locked(s: Session, keys: KeyRing, org: Org, stream_name: str, raw_ev
 
 
 def export_record(r: Record) -> dict:
-    return {"entry": json.loads(r.entry_json), "entry_hash": r.entry_hash, "leaf_hash": r.leaf_hash,
-            "key_id": r.key_id, "signature": r.signature}
+    return {
+        "entry": json.loads(r.entry_json),
+        "entry_hash": r.entry_hash,
+        "leaf_hash": r.leaf_hash,
+        "key_id": r.key_id,
+        "signature": r.signature,
+    }
 
 
 def list_records(s: Session, stream: Stream, after_seq: int = 0, limit: int = 1000) -> list[Record]:
-    return list(s.scalars(select(Record).where(Record.stream_id == stream.id, Record.seq > after_seq)
-                          .order_by(Record.seq).limit(limit)))
+    return list(
+        s.scalars(
+            select(Record)
+            .where(Record.stream_id == stream.id, Record.seq > after_seq)
+            .order_by(Record.seq)
+            .limit(limit)
+        )
+    )
 
 
 def _leaves(s: Session, stream: Stream, size: int) -> list[bytes]:
-    rows = s.execute(select(Record.leaf_hash).where(Record.stream_id == stream.id, Record.seq <= size)
-                     .order_by(Record.seq)).scalars().all()
+    rows = (
+        s.execute(
+            select(Record.leaf_hash)
+            .where(Record.stream_id == stream.id, Record.seq <= size)
+            .order_by(Record.seq)
+        )
+        .scalars()
+        .all()
+    )
     if len(rows) != size:
         raise RuntimeError("record gap detected")
     return [bytes.fromhex(h) for h in rows]
 
 
 # ---------- checkpoints (signed tree heads) ----------
-def create_checkpoint(s: Session, keys: KeyRing, org: Org, stream: Stream,
-                      log_origin: str = "localhost") -> Checkpoint | None:
+def create_checkpoint(
+    s: Session, keys: KeyRing, org: Org, stream: Stream, log_origin: str = "localhost"
+) -> Checkpoint | None:
     """Sign the current tree head. Returns None if nothing new since the last checkpoint."""
     size = stream.head_seq
     last = latest_checkpoint(s, stream)
@@ -255,38 +339,71 @@ def create_checkpoint(s: Session, keys: KeyRing, org: Org, stream: Stream,
         return None
     root = merkle.root(_leaves(s, stream, size)).hex()
     now = utcnow()
-    body = {"v": 1, "kind": "checkpoint", "log_origin": log_origin, "org": org.slug, "stream": stream.name, "tree_size": size,
-            "root_hash": root, "chain_head": stream.head_hash, "issued_at": rfc3339(now),
-            "key_id": keys.active.key_id}
+    body = {
+        "v": 1,
+        "kind": "checkpoint",
+        "log_origin": log_origin,
+        "org": org.slug,
+        "stream": stream.name,
+        "tree_size": size,
+        "root_hash": root,
+        "chain_head": stream.head_hash,
+        "issued_at": rfc3339(now),
+        "key_id": keys.active.key_id,
+    }
     data = canonical_bytes(body)
     kid, sig = keys.sign(hashlib.sha256(data).digest())
-    cp = Checkpoint(stream_id=stream.id, tree_size=size, body_json=data.decode("utf-8"), root_hash=root,
-                    key_id=kid, signature=sig, issued_at=now)
+    cp = Checkpoint(
+        stream_id=stream.id,
+        tree_size=size,
+        body_json=data.decode("utf-8"),
+        root_hash=root,
+        key_id=kid,
+        signature=sig,
+        issued_at=now,
+    )
     s.add(cp)
     s.commit()
     return cp
 
 
 def latest_checkpoint(s: Session, stream: Stream) -> Checkpoint | None:
-    return s.scalars(select(Checkpoint).where(Checkpoint.stream_id == stream.id)
-                     .order_by(Checkpoint.tree_size.desc()).limit(1)).first()
+    return s.scalars(
+        select(Checkpoint)
+        .where(Checkpoint.stream_id == stream.id)
+        .order_by(Checkpoint.tree_size.desc())
+        .limit(1)
+    ).first()
 
 
 def checkpoint_at(s: Session, stream: Stream, size: int) -> Checkpoint:
-    cp = s.scalars(select(Checkpoint).where(Checkpoint.stream_id == stream.id, Checkpoint.tree_size == size)).first()
+    cp = s.scalars(
+        select(Checkpoint).where(Checkpoint.stream_id == stream.id, Checkpoint.tree_size == size)
+    ).first()
     if not cp:
         raise NotFound(f"no checkpoint at tree size {size}")
     return cp
 
 
 def export_checkpoint(cp: Checkpoint, s: Session | None = None) -> dict:
-    out = {"body": json.loads(cp.body_json), "key_id": cp.key_id, "signature": cp.signature,
-           "witness_status": cp.witness_status}
+    out = {
+        "body": json.loads(cp.body_json),
+        "key_id": cp.key_id,
+        "signature": cp.signature,
+        "witness_status": cp.witness_status,
+    }
     if s is not None:
-        out["cosignatures"] = [{"body": json.loads(c.body_json), "key_id": c.witness_key_id,
-                                "signature": c.signature, "witness_url": c.witness_url}
-                               for c in s.scalars(select(Cosignature).where(Cosignature.checkpoint_id == cp.id)
-                                                  .order_by(Cosignature.id))]
+        out["cosignatures"] = [
+            {
+                "body": json.loads(c.body_json),
+                "key_id": c.witness_key_id,
+                "signature": c.signature,
+                "witness_url": c.witness_url,
+            }
+            for c in s.scalars(
+                select(Cosignature).where(Cosignature.checkpoint_id == cp.id).order_by(Cosignature.id)
+            )
+        ]
     return out
 
 
@@ -295,21 +412,36 @@ def leaves_for(s: Session, stream: Stream, size: int) -> list[bytes]:
 
 
 def last_witnessed_size(s: Session, stream: Stream, witness_url: str) -> int:
-    row = s.execute(select(Checkpoint.tree_size).join(Cosignature, Cosignature.checkpoint_id == Checkpoint.id)
-                    .where(Checkpoint.stream_id == stream.id, Cosignature.witness_url == witness_url)
-                    .order_by(Checkpoint.tree_size.desc()).limit(1)).first()
+    row = s.execute(
+        select(Checkpoint.tree_size)
+        .join(Cosignature, Cosignature.checkpoint_id == Checkpoint.id)
+        .where(Checkpoint.stream_id == stream.id, Cosignature.witness_url == witness_url)
+        .order_by(Checkpoint.tree_size.desc())
+        .limit(1)
+    ).first()
     return row[0] if row else 0
 
 
 def has_cosignature(s: Session, cp: Checkpoint, witness_url: str) -> bool:
-    return s.scalars(select(Cosignature).where(Cosignature.checkpoint_id == cp.id,
-                                               Cosignature.witness_url == witness_url)).first() is not None
+    return (
+        s.scalars(
+            select(Cosignature).where(
+                Cosignature.checkpoint_id == cp.id, Cosignature.witness_url == witness_url
+            )
+        ).first()
+        is not None
+    )
 
 
 def add_cosignature(s: Session, cp: Checkpoint, witness_url: str, cos: dict) -> Cosignature:
-    c = Cosignature(checkpoint_id=cp.id, witness_key_id=cos["key_id"], witness_url=witness_url,
-                    body_json=canonical_bytes(cos["body"]).decode("utf-8"), signature=cos["signature"],
-                    received_at=utcnow())
+    c = Cosignature(
+        checkpoint_id=cp.id,
+        witness_key_id=cos["key_id"],
+        witness_url=witness_url,
+        body_json=canonical_bytes(cos["body"]).decode("utf-8"),
+        signature=cos["signature"],
+        received_at=utcnow(),
+    )
     s.add(c)
     s.flush()
     return c
@@ -321,8 +453,13 @@ def inclusion(s: Session, stream: Stream, seq: int, tree_size: int | None = None
         raise NotFound("record is not covered by a checkpoint yet")
     leaves = _leaves(s, stream, cp.tree_size)
     proof = merkle.inclusion_proof(seq - 1, leaves)
-    return {"seq": seq, "tree_size": cp.tree_size, "leaf_hash": leaves[seq - 1].hex(),
-            "proof": [p.hex() for p in proof], "checkpoint": export_checkpoint(cp, s)}
+    return {
+        "seq": seq,
+        "tree_size": cp.tree_size,
+        "leaf_hash": leaves[seq - 1].hex(),
+        "proof": [p.hex() for p in proof],
+        "checkpoint": export_checkpoint(cp, s),
+    }
 
 
 def consistency(s: Session, stream: Stream, old_size: int, new_size: int) -> dict:
@@ -330,4 +467,8 @@ def consistency(s: Session, stream: Stream, old_size: int, new_size: int) -> dic
     if old_size > new_size:
         raise ValueError("old size must not exceed new size")
     proof = merkle.consistency_proof(old_size, _leaves(s, stream, new_size))
-    return {"old": export_checkpoint(old_cp, s), "new": export_checkpoint(new_cp, s), "proof": [p.hex() for p in proof]}
+    return {
+        "old": export_checkpoint(old_cp, s),
+        "new": export_checkpoint(new_cp, s),
+        "proof": [p.hex() for p in proof],
+    }

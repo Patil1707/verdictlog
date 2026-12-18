@@ -44,7 +44,10 @@ mcp = ["mcp>=2"]
 openai = ["openai>=1.40"]
 agents = ["openai-agents>=0.2"]
 crewai = ["crewai>=0.70"]
-dev = ["pytest>=8", "langchain-core>=0.3", "mcp>=2", "anyio>=4"]
+dev = [
+  "pytest>=8", "pytest-cov>=5", "langchain-core>=0.3", "mcp>=2", "anyio>=4",
+  "ruff>=0.15", "mypy>=1.13", "bandit>=1.8",
+]
 
 [project.scripts]
 verdictlog = "verdictlog.cli:main"
@@ -59,3 +62,44 @@ verdictlog = ["console/*", "standalone/*", "migrations/*/script.py.mako", "demo_
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["verdictlog"]
+branch = true
+omit = ["verdictlog/migrations/*"]
+
+[tool.coverage.report]
+fail_under = 75  # CI installs fewer optional extras than a full dev setup
+skip_covered = true
+show_missing = true
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+extend-exclude = ["verdictlog/migrations/*/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "C4", "PIE", "BLE"]
+ignore = [
+  "E501",   # line length is handled by `ruff format`; long strings and URLs stay as they are
+  "B008",   # FastAPI declares dependencies as call defaults (Depends, Query, Header)
+  "E731",   # small named lambdas are used deliberately for tool handlers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607", "S311"]  # asserts, fixed test secrets, subprocess in tests
+"examples/**" = ["S101", "S105", "S311", "E402"]                       # runnable demos with synthetic data
+"conftest.py" = ["S101"]
+"tools/**" = ["S311"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["verdictlog"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["verdictlog"]
+exclude = ["verdictlog/migrations/"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true

@@ -3,6 +3,7 @@
 Set VL_TEST_POSTGRES_URL (e.g. postgresql+psycopg://pl:pltest@127.0.0.1:55432/postgres)
 to run the suite against Postgres.
 """
+
 import os
 import uuid
 

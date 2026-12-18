@@ -14,6 +14,7 @@ witness still show it.
 Installed by migration 0002; the functions here let tests and the insider
 demos remove it the way a database owner could.
 """
+
 from __future__ import annotations
 
 from sqlalchemy import inspect, text
@@ -21,10 +22,22 @@ from sqlalchemy.engine import Connection, Engine
 
 # Columns of a checkpoint that make up the signed tree head; only witness_status may change.
 CHECKPOINT_SEALED = ("stream_id", "tree_size", "body_json", "root_hash", "key_id", "signature", "issued_at")
-SQLITE_TRIGGERS = ("vl_records_no_update", "vl_records_no_delete", "vl_cosignatures_no_update",
-                   "vl_cosignatures_no_delete", "vl_checkpoints_no_update", "vl_checkpoints_no_delete")
-PG_TRIGGERS = ("vl_records_append_only", "vl_records_no_truncate", "vl_cosignatures_append_only",
-               "vl_cosignatures_no_truncate", "vl_checkpoints_append_only", "vl_checkpoints_no_truncate")
+SQLITE_TRIGGERS = (
+    "vl_records_no_update",
+    "vl_records_no_delete",
+    "vl_cosignatures_no_update",
+    "vl_cosignatures_no_delete",
+    "vl_checkpoints_no_update",
+    "vl_checkpoints_no_delete",
+)
+PG_TRIGGERS = (
+    "vl_records_append_only",
+    "vl_records_no_truncate",
+    "vl_cosignatures_append_only",
+    "vl_cosignatures_no_truncate",
+    "vl_checkpoints_append_only",
+    "vl_checkpoints_no_truncate",
+)
 MESSAGE = "verdictlog: sealed history is append-only"
 
 
@@ -32,31 +45,45 @@ def _sqlite_install() -> list[str]:
     out = []
     for table in ("records", "cosignatures"):
         for op in ("update", "delete"):
-            out.append(f"CREATE TRIGGER IF NOT EXISTS vl_{table}_no_{op} BEFORE {op.upper()} ON {table} "
-                       f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} ({table})'); END")
+            out.append(
+                f"CREATE TRIGGER IF NOT EXISTS vl_{table}_no_{op} BEFORE {op.upper()} ON {table} "
+                f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} ({table})'); END"
+            )
     cols = ", ".join(CHECKPOINT_SEALED)
-    out.append(f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_update BEFORE UPDATE OF {cols} ON checkpoints "
-               f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END")
-    out.append(f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_delete BEFORE DELETE ON checkpoints "
-               f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END")
+    out.append(
+        f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_update BEFORE UPDATE OF {cols} ON checkpoints "
+        f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
+    )
+    out.append(
+        f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_delete BEFORE DELETE ON checkpoints "
+        f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
+    )
     return out
 
 
 def _pg_install() -> list[str]:
     cols = ", ".join(CHECKPOINT_SEALED)
-    out = ["CREATE OR REPLACE FUNCTION verdictlog_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
-           f"BEGIN RAISE EXCEPTION '{MESSAGE} (%)', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege'; END $$"]
+    out = [
+        "CREATE OR REPLACE FUNCTION verdictlog_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
+        f"BEGIN RAISE EXCEPTION '{MESSAGE} (%)', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege'; END $$"
+    ]
     for table in ("records", "cosignatures"):
         out.append(f"DROP TRIGGER IF EXISTS vl_{table}_append_only ON {table}")
-        out.append(f"CREATE TRIGGER vl_{table}_append_only BEFORE UPDATE OR DELETE ON {table} "
-                   "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()")
+        out.append(
+            f"CREATE TRIGGER vl_{table}_append_only BEFORE UPDATE OR DELETE ON {table} "
+            "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()"
+        )
     out.append("DROP TRIGGER IF EXISTS vl_checkpoints_append_only ON checkpoints")
-    out.append(f"CREATE TRIGGER vl_checkpoints_append_only BEFORE UPDATE OF {cols} OR DELETE ON checkpoints "
-               "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()")
+    out.append(
+        f"CREATE TRIGGER vl_checkpoints_append_only BEFORE UPDATE OF {cols} OR DELETE ON checkpoints "
+        "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()"
+    )
     for table in ("records", "cosignatures", "checkpoints"):
         out.append(f"DROP TRIGGER IF EXISTS vl_{table}_no_truncate ON {table}")
-        out.append(f"CREATE TRIGGER vl_{table}_no_truncate BEFORE TRUNCATE ON {table} "
-                   "FOR EACH STATEMENT EXECUTE FUNCTION verdictlog_append_only()")
+        out.append(
+            f"CREATE TRIGGER vl_{table}_no_truncate BEFORE TRUNCATE ON {table} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION verdictlog_append_only()"
+        )
     return out
 
 
@@ -73,9 +100,13 @@ def remove_sql(dialect: str) -> list[str]:
         return [f"DROP TRIGGER IF EXISTS {t}" for t in SQLITE_TRIGGERS]
     if dialect == "postgresql":
         tables = {"records", "cosignatures", "checkpoints"}
-        out = [f"DROP TRIGGER IF EXISTS {t} ON {table}" for t in PG_TRIGGERS for table in tables
-               if t.startswith(f"vl_{table}_")]
-        return out + ["DROP FUNCTION IF EXISTS verdictlog_append_only()"]
+        out = [
+            f"DROP TRIGGER IF EXISTS {t} ON {table}"
+            for t in PG_TRIGGERS
+            for table in tables
+            if t.startswith(f"vl_{table}_")
+        ]
+        return [*out, "DROP FUNCTION IF EXISTS verdictlog_append_only()"]
     return []
 
 
@@ -114,7 +145,7 @@ def app_grants_sql(role: str, engine: Engine | None = None) -> str:
         raise ValueError("role: letters, digits and underscores only")
     tables = set(inspect(engine).get_table_names()) if engine is not None else None
     lines = [
-        f"-- Verdictlog: least-privilege role for the server process. Run as the owner of the tables.",
+        "-- Verdictlog: least-privilege role for the server process. Run as the owner of the tables.",
         f"-- CREATE ROLE {role} LOGIN PASSWORD '...';   -- if it doesn't exist yet",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role};",
         f"GRANT USAGE ON SCHEMA public TO {role};",

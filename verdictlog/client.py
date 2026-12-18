@@ -26,6 +26,7 @@ Each purpose gets its own key, derived from your secret with HKDF-SHA256
 (RFC 5869), so fingerprints of one kind can't be matched against another,
 and a key handed over for one purpose reveals nothing about the others.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -58,16 +59,26 @@ class Fingerprinter:
         if not _PURPOSE.match(purpose or ""):
             raise ValueError("purpose must be 1-40 chars of a-z 0-9 _ . -")
         if purpose not in self._keys:
-            self._keys[purpose] = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
-                                       info=b"verdictlog/fingerprint/v1/" + purpose.encode()).derive(self._secret)
+            self._keys[purpose] = HKDF(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=None,
+                info=b"verdictlog/fingerprint/v1/" + purpose.encode(),
+            ).derive(self._secret)
         return self._keys[purpose]
 
     def digest(self, value, purpose: str | None = None) -> str:
         """HMAC-SHA256 fingerprint. With a purpose (recommended) the key is derived for that
         purpose; without one the secret is used directly, as in 0.1."""
-        data = value if isinstance(value, bytes) else (
-            value.encode("utf-8") if isinstance(value, str)
-            else json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        data = (
+            value
+            if isinstance(value, bytes)
+            else (
+                value.encode("utf-8")
+                if isinstance(value, str)
+                else json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            )
+        )
         key = self._secret if purpose is None else self.key_for(purpose)
         return hmac.new(key, data, hashlib.sha256).hexdigest()
 
@@ -79,11 +90,22 @@ class VerdictlogError(Exception):
 
 
 class Verdictlog:
-    def __init__(self, api_key: str, base_url: str, timeout: float = 10.0, retries: int = 3,
-                 transport: httpx.BaseTransport | None = None, receipts: str | Path | None = None):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        timeout: float = 10.0,
+        retries: int = 3,
+        transport: httpx.BaseTransport | None = None,
+        receipts: str | Path | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
-        self._http = httpx.Client(base_url=self.base_url, timeout=timeout, transport=transport,
-                                  headers={"Authorization": f"Bearer {api_key}"})
+        self._http = httpx.Client(
+            base_url=self.base_url,
+            timeout=timeout,
+            transport=transport,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
         self.retries = retries
         self.receipts = Path(receipts) if receipts else None
         self._receipt_lock = threading.Lock()
@@ -92,22 +114,32 @@ class Verdictlog:
         """Append each ledger-signed record to the receipts file (JSON Lines), if one is set."""
         if not self.receipts:
             return
-        lines = "".join(json.dumps({"v": 1, "kind": "receipt", "base_url": self.base_url,
-                                    "record": {k: r[k] for k in ("entry", "entry_hash", "leaf_hash", "key_id",
-                                                                 "signature")}},
-                                   separators=(",", ":"), ensure_ascii=False) + "\n" for r in records)
+        lines = "".join(
+            json.dumps(
+                {
+                    "v": 1,
+                    "kind": "receipt",
+                    "base_url": self.base_url,
+                    "record": {k: r[k] for k in ("entry", "entry_hash", "leaf_hash", "key_id", "signature")},
+                },
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            + "\n"
+            for r in records
+        )
         with self._receipt_lock, open(self.receipts, "a", encoding="utf-8") as f:
             f.write(lines)
 
     def _request(self, method: str, path: str, **kw):
-        last = None
+        last: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
                 r = self._http.request(method, path, **kw)
             except httpx.TransportError as e:
                 last = e
             else:
-                if r.status_code < 500 and r.status_code not in (409, 429) or attempt == self.retries:
+                if (r.status_code < 500 and r.status_code not in (409, 429)) or attempt == self.retries:
                     if r.status_code >= 400:
                         try:
                             detail = r.json().get("detail")
@@ -116,7 +148,7 @@ class Verdictlog:
                         raise VerdictlogError(r.status_code, detail)
                     return r.json()
                 last = VerdictlogError(r.status_code, r.text)
-            time.sleep(min(2 ** attempt * 0.25, 4))
+            time.sleep(min(2**attempt * 0.25, 4))
         raise last  # type: ignore[misc]
 
     def streams(self) -> list[dict]:
@@ -135,7 +167,9 @@ class Verdictlog:
     def log(self, stream: str, event: dict, idempotency_key: str | None = None) -> dict:
         """Append one event. Retries are safe: the same idempotency key is reused."""
         key = idempotency_key or uuid.uuid4().hex
-        rec = self._request("POST", f"/v1/streams/{stream}/events", json=event, headers={"Idempotency-Key": key})
+        rec = self._request(
+            "POST", f"/v1/streams/{stream}/events", json=event, headers={"Idempotency-Key": key}
+        )
         self._keep_receipts([rec])
         return rec
 
@@ -166,7 +200,9 @@ class Verdictlog:
         return self._request("GET", f"/v1/streams/{stream}/proofs/inclusion", params=params)
 
     def consistency_proof(self, stream: str, old: int, new: int) -> dict:
-        return self._request("GET", f"/v1/streams/{stream}/proofs/consistency", params={"old": old, "new": new})
+        return self._request(
+            "GET", f"/v1/streams/{stream}/proofs/consistency", params={"old": old, "new": new}
+        )
 
     def report(self, stream: str) -> dict:
         return self._request("GET", f"/v1/streams/{stream}/report")
@@ -177,4 +213,5 @@ class Verdictlog:
     def case_pack(self, stream: str, subject: str, *, with_proofs: bool = True) -> dict:
         """Portable evidence pack for one subject: timeline, findings and inclusion proofs."""
         from .export import fetch_case_pack
+
         return fetch_case_pack(self, stream, subject, with_proofs=with_proofs)

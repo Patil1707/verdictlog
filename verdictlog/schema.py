@@ -7,11 +7,12 @@ Never put personal data in an event. `subject` must be a pseudonymous case
 reference, and anything sensitive goes in `evidence` as a keyed fingerprint
 (HMAC-SHA256 made by the SDK with a secret only the customer holds).
 """
+
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -22,11 +23,21 @@ Short = Annotated[str, Field(min_length=1, max_length=80)]
 Token = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_.-]+$")]
 ModelDigest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Decimal01 = Annotated[str, Field(pattern=r"^(0(\.\d{1,6})?|1(\.0{1,6})?)$")]
-Timestamp = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")]
+Timestamp = Annotated[
+    str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")
+]
 
-EVENT_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified",
-               "action.requested", "action.executed",
-               "review.evidence_viewed", "reviewer.enrolled", "credential.verified")
+EVENT_TYPES = (
+    "decision.proposed",
+    "decision.reviewed",
+    "decision.finalized",
+    "decision.notified",
+    "action.requested",
+    "action.executed",
+    "review.evidence_viewed",
+    "reviewer.enrolled",
+    "credential.verified",
+)
 DECISION_TYPES = ("decision.proposed", "decision.reviewed", "decision.finalized", "decision.notified")
 CREDENTIAL_OUTCOMES = ("verified", "failed")
 
@@ -40,11 +51,36 @@ def parse_timestamp(value: str) -> datetime:
 # mistakes (a field called patient_name, an email address, an SSN or a phone
 # number in free text); it cannot recognise every name, so integrations must
 # still send only pseudonymous references and keyed fingerprints.
-_PERSONAL_KEY_PARTS = {"name", "firstname", "lastname", "fullname", "surname", "dob", "birth", "birthdate",
-                       "birthday", "ssn", "address", "street", "zip", "zipcode", "postcode", "phone", "mobile",
-                       "email", "mrn"}
-_PERSONAL_KEYS = {"member_id", "memberid", "subscriber_id", "medical_record_number", "date_of_birth",
-                  "social_security", "social_security_number"}
+_PERSONAL_KEY_PARTS = {
+    "name",
+    "firstname",
+    "lastname",
+    "fullname",
+    "surname",
+    "dob",
+    "birth",
+    "birthdate",
+    "birthday",
+    "ssn",
+    "address",
+    "street",
+    "zip",
+    "zipcode",
+    "postcode",
+    "phone",
+    "mobile",
+    "email",
+    "mrn",
+}
+_PERSONAL_KEYS = {
+    "member_id",
+    "memberid",
+    "subscriber_id",
+    "medical_record_number",
+    "date_of_birth",
+    "social_security",
+    "social_security_number",
+}
 _PERSONAL_PATTERNS = (
     (re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}"), "an email address"),
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "a social security number"),
@@ -55,8 +91,9 @@ _PERSONAL_PATTERNS = (
 def personal_data_problem(field: str, value: str, check_name: bool = False) -> str | None:
     """Why `value` (in `field`) looks like personal data, or None. With check_name the field's
     own name is checked too (for attrs, whose names the integration chooses)."""
-    if check_name and (field.lower() in _PERSONAL_KEYS
-                       or set(re.split(r"[_.-]", field.lower())) & _PERSONAL_KEY_PARTS):
+    if check_name and (
+        field.lower() in _PERSONAL_KEYS or set(re.split(r"[_.-]", field.lower())) & _PERSONAL_KEY_PARTS
+    ):
         return f"attrs.{field} looks like a personal-data field; send a keyed fingerprint in evidence instead"
     for pattern, what in _PERSONAL_PATTERNS:
         if pattern.search(value):
@@ -71,7 +108,7 @@ class Actor(BaseModel):
     role: Token | None = None
     model: Short | None = None
     model_version: Short | None = None
-    model_digest: ModelDigest | None = None    # SHA-256 of the exact weights (see verdictlog.weights)
+    model_digest: ModelDigest | None = None  # SHA-256 of the exact weights (see verdictlog.weights)
 
     @model_validator(mode="after")
     def _ai_has_model(self):
@@ -82,12 +119,16 @@ class Actor(BaseModel):
         return self
 
 
-def _b64(max_len: int):
-    return Annotated[str, Field(min_length=1, max_length=max_len, pattern=r"^[A-Za-z0-9_-]+$")]
+_B64URL = r"^[A-Za-z0-9_-]+$"
+B64Key = Annotated[str, Field(min_length=1, max_length=200, pattern=_B64URL)]
+B64CredentialId = Annotated[str, Field(min_length=1, max_length=1400, pattern=_B64URL)]
+B64AuthData = Annotated[str, Field(min_length=1, max_length=2000, pattern=_B64URL)]
+B64ClientData = Annotated[str, Field(min_length=1, max_length=3000, pattern=_B64URL)]
 
 
 class Ed25519Attestation(BaseModel):
     """A reviewer's own Ed25519 signature over the event (see reviewers.py for the signing input)."""
+
     model_config = ConfigDict(extra="forbid")
     alg: Literal["ed25519"]
     key: Hex64
@@ -97,16 +138,17 @@ class Ed25519Attestation(BaseModel):
 class WebAuthnAttestation(BaseModel):
     """A W3C WebAuthn (passkey) assertion whose challenge is the SHA-256 of the event's signing bytes.
     Binary fields are base64url without padding, exactly as the authenticator produced them."""
+
     model_config = ConfigDict(extra="forbid")
     alg: Literal["webauthn"]
-    public_key: _b64(200)            # SPKI DER of the credential's public key
-    credential_id: _b64(1400)
-    authenticator_data: _b64(2000)
-    client_data_json: _b64(3000)
-    signature: _b64(200)
+    public_key: B64Key  # SPKI DER of the credential's public key
+    credential_id: B64CredentialId
+    authenticator_data: B64AuthData
+    client_data_json: B64ClientData
+    signature: B64Key
 
 
-Attestation = Annotated[Union[Ed25519Attestation, WebAuthnAttestation], Field(discriminator="alg")]
+Attestation = Annotated[Ed25519Attestation | WebAuthnAttestation, Field(discriminator="alg")]
 _ORIGIN = re.compile(r"^(https://[A-Za-z0-9.-]+(:\d+)?|http://localhost(:\d+)?)$")
 
 
@@ -161,10 +203,14 @@ class Event(BaseModel):
                 if not _HEX64.match(a.get("credential_id_sha256", "")):
                     raise ValueError("passkey enrollment needs attrs.credential_id_sha256")
                 if not a.get("rp_id") or not _ORIGIN.match(a.get("origin", "")):
-                    raise ValueError("passkey enrollment needs attrs.rp_id and an https (or localhost) attrs.origin")
+                    raise ValueError(
+                        "passkey enrollment needs attrs.rp_id and an https (or localhost) attrs.origin"
+                    )
             elif not _HEX64.match(a.get("public_key", "")):
-                raise ValueError("reviewer.enrolled needs attrs.public_key (64 hex, Ed25519) or a passkey "
-                                 "(attrs.webauthn_public_key, webauthn_alg, credential_id_sha256, rp_id, origin)")
+                raise ValueError(
+                    "reviewer.enrolled needs attrs.public_key (64 hex, Ed25519) or a passkey "
+                    "(attrs.webauthn_public_key, webauthn_alg, credential_id_sha256, rp_id, origin)"
+                )
             if not a.get("role"):
                 raise ValueError("reviewer.enrolled needs attrs.role")
         if t == "credential.verified":

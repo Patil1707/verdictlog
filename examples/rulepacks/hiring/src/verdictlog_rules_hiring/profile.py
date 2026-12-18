@@ -1,4 +1,5 @@
 """US hiring screening — human oversight basics (community pack)."""
+
 from __future__ import annotations
 
 from verdictlog.profiles import Profile, Rule
@@ -18,8 +19,7 @@ def _reject_without_human(case):
 
 def _rubber_stamp(case):
     return any(
-        (r.get("duration_ms") is not None and r["duration_ms"] < RUBBER_STAMP_MS)
-        for r in case["reviews"]
+        (r.get("duration_ms") is not None and r["duration_ms"] < RUBBER_STAMP_MS) for r in case["reviews"]
     )
 
 

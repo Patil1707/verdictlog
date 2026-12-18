@@ -22,6 +22,7 @@ The witness should be run by a different party than the log operator
 
 Run:  VLW_TRUSTED_LOG_KEYS=<hex>[,<hex>...] python -m uvicorn verdictlog.witness:get_app --factory --port 8040
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -102,7 +103,7 @@ class AddCheckpoint(BaseModel):
 
 
 def origin_of(body: dict) -> str:
-    return f'{body.get("log_origin", "")}/{body.get("org", "")}/{body.get("stream", "")}'
+    return f"{body.get('log_origin', '')}/{body.get('org', '')}/{body.get('stream', '')}"
 
 
 def checkpoint_hash(body: dict) -> str:
@@ -113,9 +114,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[str],
-                       auto_migrate: bool = True) -> FastAPI:
+def create_witness_app(
+    database_url: str, keys_dir: str, trusted_log_keys: list[str], auto_migrate: bool = True
+) -> FastAPI:
     from .migrate import WITNESS, ensure_schema
+
     engine = make_engine(database_url)
     ensure_schema(engine, WITNESS, auto_upgrade=auto_migrate)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
@@ -142,9 +145,19 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
 
     def record_evidence(s: Session, origin: str, kind: str, cp: dict, known: WitnessedLog):
         h = checkpoint_hash(cp["body"])
-        if not s.scalars(select(Evidence).where(Evidence.origin == origin, Evidence.checkpoint_hash == h)).first():
-            s.add(Evidence(origin=origin, kind=kind, checkpoint_hash=h, checkpoint_json=json.dumps(cp),
-                           known_json=known.checkpoint_json, recorded_at=_now()))
+        if not s.scalars(
+            select(Evidence).where(Evidence.origin == origin, Evidence.checkpoint_hash == h)
+        ).first():
+            s.add(
+                Evidence(
+                    origin=origin,
+                    kind=kind,
+                    checkpoint_hash=h,
+                    checkpoint_json=json.dumps(cp),
+                    known_json=known.checkpoint_json,
+                    recorded_at=_now(),
+                )
+            )
             s.commit()
         log.error("%s detected for %s", kind, origin)
 
@@ -158,9 +171,21 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
             return None
         for kid, hexkey in extended.items():
             if kid not in trusted:
-                via = next((st for st in statements if isinstance(st, dict)
-                            and isinstance(st.get("body"), dict) and st["body"].get("key_id") == kid), {})
-                s.add(TrustedLogKey(key_id=kid, public_key=hexkey, rotation_json=json.dumps(via), added_at=_now()))
+                via = next(
+                    (
+                        st
+                        for st in statements
+                        if isinstance(st, dict)
+                        and isinstance(st.get("body"), dict)
+                        and st["body"].get("key_id") == kid
+                    ),
+                    {},
+                )
+                s.add(
+                    TrustedLogKey(
+                        key_id=kid, public_key=hexkey, rotation_json=json.dumps(via), added_at=_now()
+                    )
+                )
                 trusted[kid] = hexkey
                 log.info("now trusting log key %s through the log's signed key change", kid)
         s.commit()
@@ -168,8 +193,12 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
 
     @app.get("/v1/keys")
     def witness_keys():
-        return {"keys": keys.public_keys(), "rotations": keys.rotations(),
-                "trusted_log_keys": sorted(trusted), "trusted_log_public_keys": dict(sorted(trusted.items()))}
+        return {
+            "keys": keys.public_keys(),
+            "rotations": keys.rotations(),
+            "trusted_log_keys": sorted(trusted),
+            "trusted_log_public_keys": dict(sorted(trusted.items())),
+        }
 
     @app.post("/v1/add-checkpoint")
     def add_checkpoint(req: AddCheckpoint, s: Session = Depends(get_session)):
@@ -195,7 +224,9 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
             # own signature, so keeping them as evidence can't be abused to plant a false alarm.
             if known:
                 known_issued = json.loads(known.checkpoint_json)["body"].get("issued_at", "")
-                if size < known.tree_size and str(body.get("issued_at", "")) > known_issued:  # RFC 3339 UTC sorts
+                if (
+                    size < known.tree_size and str(body.get("issued_at", "")) > known_issued
+                ):  # RFC 3339 UTC sorts
                     record_evidence(s, origin, "rollback", cp, known)
                     raise HTTPException(409, "rollback: the log signed a smaller tree after a larger one")
                 if size == known.tree_size and root != known.root_hash:
@@ -203,8 +234,13 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
                     raise HTTPException(409, "fork: different root for an already witnessed size")
             known_size = known.tree_size if known else 0
             if req.old_size != known_size:
-                return JSONResponse({"detail": "old_size does not match what this witness has seen",
-                                     "witness_size": known_size}, status_code=409)
+                return JSONResponse(
+                    {
+                        "detail": "old_size does not match what this witness has seen",
+                        "witness_size": known_size,
+                    },
+                    status_code=409,
+                )
             if known:
                 if size < known.tree_size:
                     raise HTTPException(409, "stale: an older checkpoint than one already witnessed")
@@ -214,34 +250,72 @@ def create_witness_app(database_url: str, keys_dir: str, trusted_log_keys: list[
                     proof = [bytes.fromhex(p) for p in req.consistency_proof]
                 except ValueError:
                     raise HTTPException(422, "consistency proof must be hex") from None
-                if not merkle.verify_consistency(known.tree_size, size, bytes.fromhex(known.root_hash),
-                                                 bytes.fromhex(root), proof):
+                if not merkle.verify_consistency(
+                    known.tree_size, size, bytes.fromhex(known.root_hash), bytes.fromhex(root), proof
+                ):
                     # Not evidence: whoever submitted it may simply have sent a wrong proof.
                     raise HTTPException(409, "consistency proof does not verify")
-            cos_body = {"v": 1, "kind": "cosignature", "origin": origin, "tree_size": size, "root_hash": root,
-                        "checkpoint_hash": checkpoint_hash(body), "witnessed_at": _now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                        "witness_key_id": keys.active.key_id}
+            cos_body = {
+                "v": 1,
+                "kind": "cosignature",
+                "origin": origin,
+                "tree_size": size,
+                "root_hash": root,
+                "checkpoint_hash": checkpoint_hash(body),
+                "witnessed_at": _now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "witness_key_id": keys.active.key_id,
+            }
             kid, sig = keys.sign(hashlib.sha256(canonical_bytes(cos_body)).digest())
             cos = {"body": cos_body, "key_id": kid, "signature": sig}
             if known:
                 known.tree_size, known.root_hash = size, root
-                known.checkpoint_json, known.cosignature_json, known.updated_at = json.dumps(cp), json.dumps(cos), _now()
+                known.checkpoint_json, known.cosignature_json, known.updated_at = (
+                    json.dumps(cp),
+                    json.dumps(cos),
+                    _now(),
+                )
             else:
-                s.add(WitnessedLog(origin=origin, tree_size=size, root_hash=root, checkpoint_json=json.dumps(cp),
-                                   cosignature_json=json.dumps(cos), updated_at=_now()))
+                s.add(
+                    WitnessedLog(
+                        origin=origin,
+                        tree_size=size,
+                        root_hash=root,
+                        checkpoint_json=json.dumps(cp),
+                        cosignature_json=json.dumps(cos),
+                        updated_at=_now(),
+                    )
+                )
             s.commit()
             return cos
 
     @app.get("/v1/logs")
     def logs(s: Session = Depends(get_session)):
-        return {"logs": [{"origin": w.origin, "tree_size": w.tree_size, "root_hash": w.root_hash,
-                          "cosignature": json.loads(w.cosignature_json)} for w in s.scalars(select(WitnessedLog))]}
+        return {
+            "logs": [
+                {
+                    "origin": w.origin,
+                    "tree_size": w.tree_size,
+                    "root_hash": w.root_hash,
+                    "cosignature": json.loads(w.cosignature_json),
+                }
+                for w in s.scalars(select(WitnessedLog))
+            ]
+        }
 
     @app.get("/v1/evidence")
     def evidence(s: Session = Depends(get_session)):
-        return {"evidence": [{"origin": e.origin, "kind": e.kind, "checkpoint": json.loads(e.checkpoint_json),
-                              "previously_witnessed": json.loads(e.known_json),
-                              "recorded_at": e.recorded_at.isoformat() + "Z"} for e in s.scalars(select(Evidence))]}
+        return {
+            "evidence": [
+                {
+                    "origin": e.origin,
+                    "kind": e.kind,
+                    "checkpoint": json.loads(e.checkpoint_json),
+                    "previously_witnessed": json.loads(e.known_json),
+                    "recorded_at": e.recorded_at.isoformat() + "Z",
+                }
+                for e in s.scalars(select(Evidence))
+            ]
+        }
 
     return app
 
@@ -251,5 +325,8 @@ def get_app() -> FastAPI:
     trusted = [k.strip() for k in os.environ.get("VLW_TRUSTED_LOG_KEYS", "").split(",") if k.strip()]
     if not trusted:
         raise SystemExit("set VLW_TRUSTED_LOG_KEYS to the log's public key(s) (hex, comma-separated)")
-    return create_witness_app(os.environ.get("VLW_DATABASE_URL", "sqlite:///./data/witness.db"),
-                              os.environ.get("VLW_KEYS_DIR", "./data/witness_keys"), trusted)
+    return create_witness_app(
+        os.environ.get("VLW_DATABASE_URL", "sqlite:///./data/witness.db"),
+        os.environ.get("VLW_KEYS_DIR", "./data/witness_keys"),
+        trusted,
+    )

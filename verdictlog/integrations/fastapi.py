@@ -22,16 +22,16 @@ Request/response bodies are fingerprinted when a Fingerprinter is set; they
 are never stored in clear text. Subject comes from header `X-Verdictlog-Subject`
 or query `vl_subject`, else a per-request id.
 """
+
 from __future__ import annotations
 
-import time
 import uuid
-from typing import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError, safe_ref
 
-__all__ = ["VerdictlogMiddleware", "RecordingError"]
+__all__ = ["RecordingError", "VerdictlogMiddleware"]
 
 try:
     from starlette.middleware.base import BaseHTTPMiddleware
@@ -42,18 +42,33 @@ except ImportError as e:  # pragma: no cover
 
 
 class VerdictlogMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, client: Verdictlog, stream: str, paths: Sequence[str],
-                 agent_id: str = "api", fingerprinter: Fingerprinter | None = None,
-                 fail_closed: bool = False, model: str | None = "api",
-                 model_version: str | None = "1", methods: Iterable[str] | None = None,
-                 subject_header: str = "x-verdictlog-subject"):
+    def __init__(
+        self,
+        app,
+        *,
+        client: Verdictlog,
+        stream: str,
+        paths: Sequence[str],
+        agent_id: str = "api",
+        fingerprinter: Fingerprinter | None = None,
+        fail_closed: bool = False,
+        model: str | None = "api",
+        model_version: str | None = "1",
+        methods: Iterable[str] | None = None,
+        subject_header: str = "x-verdictlog-subject",
+    ):
         super().__init__(app)
         self.paths = tuple(paths)
         self.methods = {m.upper() for m in (methods or ("POST", "PUT", "PATCH", "DELETE"))}
         self.subject_header = subject_header.lower()
         self.recorder = Recorder(
-            client=client, stream=stream, agent_id=agent_id, model=model,
-            model_version=model_version, fingerprinter=fingerprinter, fail_closed=fail_closed,
+            client=client,
+            stream=stream,
+            agent_id=agent_id,
+            model=model,
+            model_version=model_version,
+            fingerprinter=fingerprinter,
+            fail_closed=fail_closed,
             extra_attrs={"framework": "fastapi"},
         )
 
@@ -73,15 +88,20 @@ class VerdictlogMiddleware(BaseHTTPMiddleware):
         )
         subject = safe_ref(subject, "http")
         body = await request.body()
+
         # Re-inject body so downstream can read it.
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
+
         request = Request(request.scope, receive)
 
         tool = f"{request.method}:{request.url.path}"
         started = self.recorder.requested(
-            subject, tool, body.decode("utf-8", errors="replace") if body else "",
-            path=request.url.path, method=request.method,
+            subject,
+            tool,
+            body.decode("utf-8", errors="replace") if body else "",
+            path=request.url.path,
+            method=request.method,
         )
         try:
             response = await call_next(request)
@@ -92,7 +112,9 @@ class VerdictlogMiddleware(BaseHTTPMiddleware):
         result_meta = f"status:{response.status_code}"
         err = None if response.status_code < 400 else f"HTTP {response.status_code}"
         self.recorder.executed(
-            subject, tool, started,
+            subject,
+            tool,
+            started,
             result=result_meta if err is None else None,
             error=err,
             path=request.url.path,

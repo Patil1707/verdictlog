@@ -25,17 +25,20 @@ code runs it; call `vl.tool_executed(...)` after the tool returns (or use
 Requires the `openai` package (`pip install openai`). Verdictlog does not
 pin it — use whatever version your app already depends on.
 """
+
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError, safe_ref
 
-__all__ = ["VerdictlogOpenAI", "RecordingError"]
+__all__ = ["RecordingError", "VerdictlogOpenAI"]
 
 
 def _messages_text(messages) -> str:
@@ -65,12 +68,12 @@ def _response_text(resp) -> str:
                 bits.append(f"{name}({args})")
             return content + ("\n" if content else "") + "\n".join(bits)
         return str(content)
-    except Exception:
+    except Exception:  # noqa: BLE001 - an unexpected response shape is recorded as plain text
         return str(resp)
 
 
 class _CompletionsProxy:
-    def __init__(self, parent: "VerdictlogOpenAI"):
+    def __init__(self, parent: VerdictlogOpenAI):
         self._parent = parent
 
     def create(self, *args, subject: str | None = None, **kwargs):
@@ -78,24 +81,41 @@ class _CompletionsProxy:
 
 
 class _ChatProxy:
-    def __init__(self, parent: "VerdictlogOpenAI"):
+    def __init__(self, parent: VerdictlogOpenAI):
         self.completions = _CompletionsProxy(parent)
 
 
 class VerdictlogOpenAI:
     """Thin wrapper around an OpenAI client that records every completion."""
 
-    def __init__(self, client: Any, vl: Verdictlog, stream: str, *, agent_id: str = "openai-agent",
-                 subject: str | None = None, fingerprinter: Fingerprinter | None = None,
-                 record_model_calls: bool = True, fail_closed: bool = False,
-                 model: str | None = None, model_version: str | None = None,
-                 model_digest: str | None = None):
+    def __init__(
+        self,
+        client: Any,
+        vl: Verdictlog,
+        stream: str,
+        *,
+        agent_id: str = "openai-agent",
+        subject: str | None = None,
+        fingerprinter: Fingerprinter | None = None,
+        record_model_calls: bool = True,
+        fail_closed: bool = False,
+        model: str | None = None,
+        model_version: str | None = None,
+        model_digest: str | None = None,
+    ):
         self._client = client
         self.subject = subject
         self.record_model_calls = record_model_calls
-        self.recorder = Recorder(client=vl, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
-                                 fail_closed=fail_closed)
+        self.recorder = Recorder(
+            client=vl,
+            stream=stream,
+            agent_id=agent_id,
+            model=model,
+            model_version=model_version,
+            model_digest=model_digest,
+            fingerprinter=fingerprinter,
+            fail_closed=fail_closed,
+        )
         self.chat = _ChatProxy(self)
         # Pass-through for anything else (embeddings, etc.)
         self._passthrough = client
@@ -113,7 +133,7 @@ class VerdictlogOpenAI:
         session = self._session(subject)
         started = time.monotonic()
         try:
-            resp = self._client.chat.completions.create(*args, **{k: v for k, v in kwargs.items()})
+            resp = self._client.chat.completions.create(*args, **dict(kwargs.items()))
         except Exception as e:
             if self.record_model_calls:
                 self.recorder.model_call(session, model, _messages_text(messages), None, started, error=e)
@@ -122,34 +142,44 @@ class VerdictlogOpenAI:
             self.recorder.model_call(session, model, _messages_text(messages), _response_text(resp), started)
 
         # Log each requested tool call as action.requested (before your code runs them).
+        # Only an unexpected response shape is tolerated here: a RecordingError from a
+        # fail-closed recorder must reach the caller, so the tool is never run unrecorded.
         try:
-            msg = resp.choices[0].message
-            for t in getattr(msg, "tool_calls", None) or []:
-                fn = getattr(t, "function", t)
-                name = getattr(fn, "name", None) or "tool"
-                args_raw = getattr(fn, "arguments", None) or "{}"
-                try:
-                    parsed = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
-                except json.JSONDecodeError:
-                    parsed = args_raw
-                self.recorder.requested(session, name, parsed, model=model,
-                                        tool_call_id=getattr(t, "id", None) or "")
-        except Exception:
-            pass
+            tool_calls = list(getattr(resp.choices[0].message, "tool_calls", None) or [])
+        except (AttributeError, IndexError, TypeError):
+            tool_calls = []
+        for t in tool_calls:
+            fn = getattr(t, "function", t)
+            name = getattr(fn, "name", None) or "tool"
+            args_raw = getattr(fn, "arguments", None) or "{}"
+            try:
+                parsed = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
+            except json.JSONDecodeError:
+                parsed = args_raw
+            self.recorder.requested(
+                session, name, parsed, model=model, tool_call_id=getattr(t, "id", None) or ""
+            )
         # Attach the session id so callers can pass it to tool_executed / run_tools.
-        try:
-            resp._verdictlog_subject = session  # noqa: SLF001
-        except Exception:
-            pass
+        with contextlib.suppress(Exception):
+            resp._verdictlog_subject = session
         return resp
 
-    def tool_executed(self, subject: str, tool: str, started: float, *, result=None,
-                      error: BaseException | str | None = None, **attrs) -> None:
+    def tool_executed(
+        self,
+        subject: str,
+        tool: str,
+        started: float,
+        *,
+        result=None,
+        error: BaseException | str | None = None,
+        **attrs,
+    ) -> None:
         """Log `action.executed` after you run a tool the model requested."""
         self.recorder.executed(subject, tool, started, result=result, error=error, **attrs)
 
-    def run_tools(self, response: Any, handlers: dict[str, Callable[..., Any]], *,
-                  subject: str | None = None) -> list[dict]:
+    def run_tools(
+        self, response: Any, handlers: dict[str, Callable[..., Any]], *, subject: str | None = None
+    ) -> list[dict]:
         """Run tool handlers for each tool_call on the response; record request+result.
 
         `handlers` maps tool name → callable(**kwargs) or callable(arguments_dict).
@@ -182,9 +212,11 @@ class VerdictlogOpenAI:
                 self.recorder.executed(session, name, started, error=e)
                 raise
             self.recorder.executed(session, name, started, result=result)
-            out.append({
-                "role": "tool",
-                "tool_call_id": getattr(t, "id", ""),
-                "content": result if isinstance(result, str) else json.dumps(result),
-            })
+            out.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": getattr(t, "id", ""),
+                    "content": result if isinstance(result, str) else json.dumps(result),
+                }
+            )
         return out

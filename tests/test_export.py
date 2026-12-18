@@ -1,9 +1,9 @@
 """Case evidence pack: timeline, findings and inclusion proofs for one subject."""
-from _db import db_url
 
 import json
 
 import pytest
+from _db import db_url
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
@@ -18,16 +18,21 @@ from verdictlog.models import Base
 
 @pytest.fixture
 def env(tmp_path):
-    settings = Settings(database_url=db_url(tmp_path),
-                        keys_dir=str(tmp_path / "keys"), checkpoint_interval_seconds=0,
-                        rate_limit_per_minute=10_000)
+    settings = Settings(
+        database_url=db_url(tmp_path),
+        keys_dir=str(tmp_path / "keys"),
+        checkpoint_interval_seconds=0,
+        rate_limit_per_minute=10_000,
+    )
     app = create_app(settings)
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)
     S = sessionmaker(engine, expire_on_commit=False)
     with S() as s:
         org = service.create_org(s, "acme", "Acme Health")
-        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        key = service.create_api_key(
+            s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"]
+        )
         s.commit()
     c = TestClient(app)
     H = {"Authorization": f"Bearer {key}"}
@@ -46,17 +51,29 @@ def _post(env, event, idem=None):
 
 
 def test_build_and_write_case_pack(env, tmp_path):
-    _post(env, {
-        "type": "decision.proposed", "subject": "case-9",
-        "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
-        "outcome": "deny", "policy": {"id": "LS", "version": "1"}, "confidence": "0.9",
-        "evidence": {"inputs": "a" * 64},
-    }, "p1")
-    _post(env, {
-        "type": "decision.finalized", "subject": "case-9",
-        "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
-        "outcome": "deny",
-    }, "f1")
+    _post(
+        env,
+        {
+            "type": "decision.proposed",
+            "subject": "case-9",
+            "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
+            "outcome": "deny",
+            "policy": {"id": "LS", "version": "1"},
+            "confidence": "0.9",
+            "evidence": {"inputs": "a" * 64},
+        },
+        "p1",
+    )
+    _post(
+        env,
+        {
+            "type": "decision.finalized",
+            "subject": "case-9",
+            "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
+            "outcome": "deny",
+        },
+        "f1",
+    )
     env["c"].post("/v1/streams/prior-auth/checkpoints", headers=env["H"])
 
     client = Verdictlog(api_key=env["key"], base_url="http://testserver", retries=0)

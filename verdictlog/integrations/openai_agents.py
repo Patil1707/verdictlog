@@ -18,8 +18,10 @@ local hooks — the Agents SDK limitation, not Verdictlog's.
 
 Requires: `pip install openai-agents` (or `pip install "verdictlog[agents]"`).
 """
+
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
@@ -28,7 +30,7 @@ from typing import Any
 from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError, safe_ref, safe_short
 
-__all__ = ["VerdictlogRunHooks", "RecordingError"]
+__all__ = ["RecordingError", "VerdictlogRunHooks"]
 
 try:
     from agents.lifecycle import RunHooksBase
@@ -36,7 +38,7 @@ except ImportError:  # pragma: no cover - exercised only when the extra is missi
     try:
         from agents import RunHooks as RunHooksBase  # older layout
     except ImportError:
-        RunHooksBase = object  # type: ignore[misc,assignment]
+        RunHooksBase = object
 
 
 def _tool_name(tool: Any, context: Any = None) -> str:
@@ -67,25 +69,41 @@ def _model_name(agent: Any) -> str | None:
     return safe_short(getattr(model, "model", None) or model)
 
 
-class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
+class VerdictlogRunHooks(RunHooksBase):
     """OpenAI Agents SDK RunHooks that append Verdictlog action events."""
 
-    def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "openai-agent",
-                 subject: str | None = None, fingerprinter: Fingerprinter | None = None,
-                 record_model_calls: bool = True, fail_closed: bool = False,
-                 model: str | None = None, model_version: str | None = None,
-                 model_digest: str | None = None):
-        try:
+    def __init__(
+        self,
+        client: Verdictlog,
+        stream: str,
+        *,
+        agent_id: str = "openai-agent",
+        subject: str | None = None,
+        fingerprinter: Fingerprinter | None = None,
+        record_model_calls: bool = True,
+        fail_closed: bool = False,
+        model: str | None = None,
+        model_version: str | None = None,
+        model_digest: str | None = None,
+    ):
+        with contextlib.suppress(TypeError):
             super().__init__()
-        except TypeError:
-            pass
         self.subject = subject or f"run:{uuid.uuid4().hex[:12]}"
         self.record_model_calls = record_model_calls
-        self.recorder = Recorder(client=client, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
-                                 fail_closed=fail_closed, extra_attrs={"framework": "openai-agents"})
+        self.recorder = Recorder(
+            client=client,
+            stream=stream,
+            agent_id=agent_id,
+            model=model,
+            model_version=model_version,
+            model_digest=model_digest,
+            fingerprinter=fingerprinter,
+            fail_closed=fail_closed,
+            extra_attrs={"framework": "openai-agents"},
+        )
         self._tools: dict[str, dict] = {}
         self._llms: dict[int, dict] = {}
+        self._last_llm_key: int | None = None  # used when the context refuses our attribute
         self._llm_seq = 0
 
     def _subj(self) -> str:
@@ -95,7 +113,9 @@ class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
         name = _tool_name(tool, context)
         call_id = str(getattr(context, "tool_call_id", None) or uuid.uuid4().hex)
         started = self.recorder.requested(
-            self._subj(), name, _tool_args(context),
+            self._subj(),
+            name,
+            _tool_args(context),
             model=_model_name(agent) or self.recorder.model,
             tool_call_id=call_id,
         )
@@ -106,8 +126,7 @@ class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
         run = self._tools.pop(call_id, None)
         name = (run or {}).get("tool") or _tool_name(tool, context)
         started = (run or {}).get("t") or time.monotonic()
-        self.recorder.executed(self._subj(), name, started, result=result,
-                               tool_call_id=call_id or None)
+        self.recorder.executed(self._subj(), name, started, result=result, tool_call_id=call_id or None)
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
         if not self.record_model_calls:
@@ -122,29 +141,36 @@ class VerdictlogRunHooks(RunHooksBase):  # type: ignore[misc]
         }
         # Stash key on context when possible so on_llm_end can find it.
         try:
-            context._verdictlog_llm_key = key  # noqa: SLF001
-        except Exception:
-            self._llms["_last"] = self._llms[key]
-            self._llms["_last_key"] = key
+            context._verdictlog_llm_key = key
+        except Exception:  # noqa: BLE001 - some contexts refuse new attributes; fall back to the last call
+            self._last_llm_key = key
 
     async def on_llm_end(self, context, agent, response) -> None:
         if not self.record_model_calls:
             return
-        key = getattr(context, "_verdictlog_llm_key", None) or self._llms.get("_last_key")
-        run = self._llms.pop(key, None) if key is not None else self._llms.pop("_last", None)
+        key = getattr(context, "_verdictlog_llm_key", None) or self._last_llm_key
+        run = self._llms.pop(key, None) if key is not None else None
         if not run:
             return
         self.recorder.model_call(
-            self._subj(), run["model"], run["prompt"], str(response), run["t"],
+            self._subj(),
+            run["model"],
+            run["prompt"],
+            str(response),
+            run["t"],
             kind="llm_call",
         )
 
     async def on_agent_end(self, context, agent, output) -> None:
-        self.recorder.send({
-            "type": "action.executed",
-            "subject": self._subj(),
-            "actor": self.recorder.ai_actor(_model_name(agent)),
-            "outcome": "ok",
-            "evidence": self.recorder._evidence(result=output),
-            "attrs": self.recorder._attrs(kind="agent_end", agent=getattr(agent, "name", None) or "agent"),
-        })
+        self.recorder.send(
+            {
+                "type": "action.executed",
+                "subject": self._subj(),
+                "actor": self.recorder.ai_actor(_model_name(agent)),
+                "outcome": "ok",
+                "evidence": self.recorder._evidence(result=output),
+                "attrs": self.recorder._attrs(
+                    kind="agent_end", agent=getattr(agent, "name", None) or "agent"
+                ),
+            }
+        )

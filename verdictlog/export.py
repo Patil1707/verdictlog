@@ -4,6 +4,7 @@ Auditors and customers can keep a single JSON (or a folder of files) that
 re-states what happened for a case and carries Merkle inclusion proofs against
 the latest checkpoint — without needing the full stream.
 """
+
 from __future__ import annotations
 
 import json
@@ -24,18 +25,20 @@ def _record_items(records: list[dict]) -> list[dict]:
     items = []
     for r in records:
         entry = r["entry"]
-        items.append({
-            "seq": entry["seq"],
-            "received_at": entry["received_at"],
-            "org": entry.get("org"),
-            "stream": entry.get("stream"),
-            "event": entry["event"],
-            "entry_hash": r["entry_hash"],
-            "leaf_hash": r["leaf_hash"],
-            "key_id": r["key_id"],
-            "signature": r["signature"],
-            "record": r,
-        })
+        items.append(
+            {
+                "seq": entry["seq"],
+                "received_at": entry["received_at"],
+                "org": entry.get("org"),
+                "stream": entry.get("stream"),
+                "event": entry["event"],
+                "entry_hash": r["entry_hash"],
+                "leaf_hash": r["leaf_hash"],
+                "key_id": r["key_id"],
+                "signature": r["signature"],
+                "record": r,
+            }
+        )
     return items
 
 
@@ -58,7 +61,7 @@ def build_case_pack(
         raise KeyError(f"no events for subject {subject!r} in stream {stream!r}")
 
     # Include reviewer context events that apply (enrollment / credentials referenced by this case).
-    ctx_seqs = set()
+    ctx_seqs: set[int] = set()
     for rid, enrollments in case["ctx"]["keys"].items():
         if any(r.get("actor", {}).get("id") == rid for r in case["reviews"]) or any(
             v["event"].get("actor", {}).get("id") == rid for v in case["views"]
@@ -72,18 +75,20 @@ def build_case_pack(
     for item in items:
         ev = item["event"]
         if ev["subject"] == subject or item["seq"] in ctx_seqs:
-            timeline.append({
-                "seq": item["seq"],
-                "received_at": item["received_at"],
-                "type": ev["type"],
-                "actor": ev.get("actor"),
-                "outcome": ev.get("outcome"),
-                "event": ev,
-                "entry_hash": item["entry_hash"],
-                "leaf_hash": item["leaf_hash"],
-                "key_id": item["key_id"],
-                "signature": item["signature"],
-            })
+            timeline.append(
+                {
+                    "seq": item["seq"],
+                    "received_at": item["received_at"],
+                    "type": ev["type"],
+                    "actor": ev.get("actor"),
+                    "outcome": ev.get("outcome"),
+                    "event": ev,
+                    "entry_hash": item["entry_hash"],
+                    "leaf_hash": item["leaf_hash"],
+                    "key_id": item["key_id"],
+                    "signature": item["signature"],
+                }
+            )
 
     profile_name = profile_name or "generic.v1"
     profile = PROFILES.get(profile_name)
@@ -93,13 +98,15 @@ def build_case_pack(
         summary = summarize(profile, items)
         for f in summary.get("findings", []):
             if subject in f.get("subjects", []):
-                findings.append({
-                    "rule": f["rule"],
-                    "title": f["title"],
-                    "severity": f["severity"],
-                    "reference": f.get("reference"),
-                    "description": f.get("description"),
-                })
+                findings.append(
+                    {
+                        "rule": f["rule"],
+                        "title": f["title"],
+                        "severity": f["severity"],
+                        "reference": f.get("reference"),
+                        "description": f.get("description"),
+                    }
+                )
 
     proofs = inclusion_proofs or {}
     pack = {
@@ -118,11 +125,11 @@ def build_case_pack(
         "external_review": case["external_review"],
         "findings": findings,
         "checkpoint": checkpoint,
-        "inclusion_proofs": [
-            proofs[item["seq"]] for item in timeline if item["seq"] in proofs
-        ],
+        "inclusion_proofs": [proofs[item["seq"]] for item in timeline if item["seq"] in proofs],
         "ledger_keys": ledger_keys or {},
-        "report_summary": None if summary is None else {
+        "report_summary": None
+        if summary is None
+        else {
             "profile": summary.get("profile"),
             "profile_version": summary.get("profile_version"),
             "subjects": summary.get("subjects"),
@@ -198,20 +205,27 @@ def write_case_pack(pack: dict[str, Any], out: str | Path, *, format: str = "jso
     out = Path(out)
     if format == "fhir":
         from .fhir import write_fhir_bundle
+
         return Path(write_fhir_bundle(pack, out))
     if format == "dir":
         out.mkdir(parents=True, exist_ok=True)
-        (out / "case.json").write_text(json.dumps(pack, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "case.json").write_text(
+            json.dumps(pack, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         (out / "timeline.json").write_text(
-            json.dumps(pack["timeline"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            json.dumps(pack["timeline"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         (out / "findings.json").write_text(
-            json.dumps(pack["findings"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            json.dumps(pack["findings"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         if pack.get("checkpoint"):
             (out / "checkpoint.json").write_text(
-                json.dumps(pack["checkpoint"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                json.dumps(pack["checkpoint"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
         if pack.get("inclusion_proofs"):
             (out / "inclusion_proofs.json").write_text(
-                json.dumps(pack["inclusion_proofs"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                json.dumps(pack["inclusion_proofs"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
         (out / "README.txt").write_text(
             "Verdictlog case evidence pack\n"
             f"subject: {pack['subject']}\n"
@@ -260,7 +274,9 @@ def format_case_text(pack: dict[str, Any]) -> str:
     if cp:
         body = cp.get("body", cp)
         lines.append("")
-        lines.append(f"Checkpoint: tree_size={body.get('tree_size')} root={str(body.get('root_hash', ''))[:16]}…")
+        lines.append(
+            f"Checkpoint: tree_size={body.get('tree_size')} root={str(body.get('root_hash', ''))[:16]}…"
+        )
         cos = cp.get("cosignatures") or []
         if cos:
             lines.append(f"  witness cosignatures: {len(cos)}")

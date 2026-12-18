@@ -6,6 +6,7 @@ Trees split at the largest power of two smaller than the size, exactly as
 Certificate Transparency logs do, so standard CT tooling can check proofs.
 All functions take and return raw 32-byte hashes.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -48,8 +49,8 @@ def inclusion_proof(index: int, leaves: list[bytes]) -> list[bytes]:
         return []
     k = _split(n)
     if index < k:
-        return inclusion_proof(index, leaves[:k]) + [root(leaves[k:])]
-    return inclusion_proof(index - k, leaves[k:]) + [root(leaves[:k])]
+        return [*inclusion_proof(index, leaves[:k]), root(leaves[k:])]
+    return [*inclusion_proof(index - k, leaves[k:]), root(leaves[:k])]
 
 
 def verify_inclusion(index: int, size: int, leaf: bytes, proof: list[bytes], expected_root: bytes) -> bool:
@@ -77,8 +78,8 @@ def _subproof(m: int, leaves: list[bytes], complete: bool) -> list[bytes]:
         return [] if complete else [root(leaves)]
     k = _split(n)
     if m <= k:
-        return _subproof(m, leaves[:k], complete) + [root(leaves[k:])]
-    return _subproof(m - k, leaves[k:], False) + [root(leaves[:k])]
+        return [*_subproof(m, leaves[:k], complete), root(leaves[k:])]
+    return [*_subproof(m - k, leaves[k:], False), root(leaves[:k])]
 
 
 def consistency_proof(old_size: int, leaves: list[bytes]) -> list[bytes]:
@@ -91,13 +92,15 @@ def consistency_proof(old_size: int, leaves: list[bytes]) -> list[bytes]:
     return _subproof(old_size, leaves, True)
 
 
-def verify_consistency(old_size: int, new_size: int, old_root: bytes, new_root: bytes, proof: list[bytes]) -> bool:
+def verify_consistency(
+    old_size: int, new_size: int, old_root: bytes, new_root: bytes, proof: list[bytes]
+) -> bool:
     if old_size == new_size:
         return not proof and old_root == new_root
     if not 0 < old_size < new_size or not proof:
         return False
     if old_size & (old_size - 1) == 0:
-        proof = [old_root] + proof
+        proof = [old_root, *proof]
     fn, sn = old_size - 1, new_size - 1
     while fn & 1:
         fn >>= 1

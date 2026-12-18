@@ -9,6 +9,7 @@ Arguments and results never leave your systems: they are recorded as keyed
 fingerprints (HMAC-SHA256 with a secret only you hold) when a fingerprint
 secret is configured, and left out otherwise.
 """
+
 from __future__ import annotations
 
 import logging
@@ -59,6 +60,7 @@ class Recorder:
     caller can refuse to run the tool. If False, the failure is logged as a
     warning and the agent carries on.
     """
+
     client: Verdictlog
     stream: str
     agent_id: str = "agent"
@@ -67,16 +69,19 @@ class Recorder:
     fingerprinter: Fingerprinter | None = None
     fail_closed: bool = False
     extra_attrs: dict[str, str] = field(default_factory=dict)
-    model_digest: str | None = None   # "sha256:..." of the weights behind `model` (verdictlog.weights)
+    model_digest: str | None = None  # "sha256:..." of the weights behind `model` (verdictlog.weights)
 
     def __post_init__(self):
         if self.model_digest is not None:
             self.model_digest = normalize_digest(self.model_digest)
 
     def ai_actor(self, model: str | None = None, model_version: str | None = None) -> dict:
-        actor = {"type": "ai", "id": safe_ref(self.agent_id, "agent"),
-                 "model": safe_short(model or self.model),
-                 "model_version": safe_short(model_version or self.model_version)}
+        actor = {
+            "type": "ai",
+            "id": safe_ref(self.agent_id, "agent"),
+            "model": safe_short(model or self.model),
+            "model_version": safe_short(model_version or self.model_version),
+        }
         # The digest belongs to the configured model: a call naming another model doesn't get it.
         if self.model_digest and model in (None, self.model) and model_version in (None, self.model_version):
             actor["model_digest"] = self.model_digest
@@ -101,37 +106,68 @@ class Recorder:
             log.warning("Verdictlog could not record %s: %s", event["type"], e)
             return None
 
-    def requested(self, subject: str, tool: str, arguments=None, *, model=None, model_version=None,
-                  **attrs) -> float:
+    def requested(
+        self, subject: str, tool: str, arguments=None, *, model=None, model_version=None, **attrs
+    ) -> float:
         """Log the request; returns a start time to pass to executed()."""
-        self.send({
-            "type": "action.requested", "subject": safe_ref(subject, "session"),
-            "actor": self.ai_actor(model, model_version),
-            "evidence": self._evidence(arguments=arguments),
-            "attrs": self._attrs(tool=tool, **attrs),
-        })
+        self.send(
+            {
+                "type": "action.requested",
+                "subject": safe_ref(subject, "session"),
+                "actor": self.ai_actor(model, model_version),
+                "evidence": self._evidence(arguments=arguments),
+                "attrs": self._attrs(tool=tool, **attrs),
+            }
+        )
         return time.monotonic()
 
-    def executed(self, subject: str, tool: str, started: float, *, result=None, error: BaseException | str | None = None,
-                 actor_id: str | None = None, **attrs) -> None:
-        self.send({
-            "type": "action.executed", "subject": safe_ref(subject, "session"),
-            "actor": {"type": "system", "id": safe_ref(actor_id or tool, "tool")},
-            "outcome": "error" if error is not None else "ok",
-            "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
-            "evidence": self._evidence(result=result if error is None else None),
-            "attrs": self._attrs(tool=tool, error_type=type(error).__name__ if isinstance(error, BaseException) else None,
-                                 **attrs),
-        })
+    def executed(
+        self,
+        subject: str,
+        tool: str,
+        started: float,
+        *,
+        result=None,
+        error: BaseException | str | None = None,
+        actor_id: str | None = None,
+        **attrs,
+    ) -> None:
+        self.send(
+            {
+                "type": "action.executed",
+                "subject": safe_ref(subject, "session"),
+                "actor": {"type": "system", "id": safe_ref(actor_id or tool, "tool")},
+                "outcome": "error" if error is not None else "ok",
+                "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "evidence": self._evidence(result=result if error is None else None),
+                "attrs": self._attrs(
+                    tool=tool,
+                    error_type=type(error).__name__ if isinstance(error, BaseException) else None,
+                    **attrs,
+                ),
+            }
+        )
 
-    def model_call(self, subject: str, model: str | None, prompt, response, started: float, *,
-                   error: BaseException | None = None, **attrs) -> None:
+    def model_call(
+        self,
+        subject: str,
+        model: str | None,
+        prompt,
+        response,
+        started: float,
+        *,
+        error: BaseException | None = None,
+        **attrs,
+    ) -> None:
         """Record one LLM call (prompt and response as fingerprints only)."""
-        self.send({
-            "type": "action.executed", "subject": safe_ref(subject, "session"),
-            "actor": self.ai_actor(model),
-            "outcome": "error" if error is not None else "ok",
-            "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
-            "evidence": self._evidence(prompt=prompt, response=response if error is None else None),
-            "attrs": self._attrs(kind="llm_call", **attrs),
-        })
+        self.send(
+            {
+                "type": "action.executed",
+                "subject": safe_ref(subject, "session"),
+                "actor": self.ai_actor(model),
+                "outcome": "error" if error is not None else "ok",
+                "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "evidence": self._evidence(prompt=prompt, response=response if error is None else None),
+                "attrs": self._attrs(kind="llm_call", **attrs),
+            }
+        )

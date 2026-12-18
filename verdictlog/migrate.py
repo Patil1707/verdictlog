@@ -10,11 +10,12 @@ own version table, so they can even share one database.
 Databases created by Verdictlog 0.1 before migrations existed (tables but no
 version table) are adopted: stamped at the baseline revision, then upgraded.
 """
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from alembic import command
 from alembic.config import Config
@@ -31,24 +32,34 @@ class Target:
     name: str
     script_location: str
     version_table: str
-    baseline: str              # the revision that matches a pre-migration (0.1) database
-    sentinel_table: str        # a table that exists in every pre-migration database
-    metadata: Callable         # returns the SQLAlchemy MetaData the migrations must produce
+    baseline: str  # the revision that matches a pre-migration (0.1) database
+    sentinel_table: str  # a table that exists in every pre-migration database
+    metadata: Callable  # returns the SQLAlchemy MetaData the migrations must produce
 
 
 def _ledger_metadata():
     from .models import Base
+
     return Base.metadata
 
 
 def _witness_metadata():
     from .witness import WBase
+
     return WBase.metadata
 
 
-LEDGER = Target("ledger", str(_HERE / "ledger"), "verdictlog_alembic_version", "0001", "orgs", _ledger_metadata)
-WITNESS = Target("witness", str(_HERE / "witness"), "verdictlog_witness_alembic_version", "w0001",
-                 "witnessed_logs", _witness_metadata)
+LEDGER = Target(
+    "ledger", str(_HERE / "ledger"), "verdictlog_alembic_version", "0001", "orgs", _ledger_metadata
+)
+WITNESS = Target(
+    "witness",
+    str(_HERE / "witness"),
+    "verdictlog_witness_alembic_version",
+    "w0001",
+    "witnessed_logs",
+    _witness_metadata,
+)
 TARGETS = {"ledger": LEDGER, "witness": WITNESS}
 
 
@@ -66,12 +77,17 @@ def _config(target: Target, connection=None) -> Config:
 
 
 def head(target: Target) -> str:
-    return ScriptDirectory.from_config(_config(target)).get_current_head()
+    current_head = ScriptDirectory.from_config(_config(target)).get_current_head()
+    if current_head is None:  # pragma: no cover - the package always ships its migrations
+        raise RuntimeError(f"no migrations found in {target.script_location}")
+    return current_head
 
 
 def current(engine: Engine, target: Target) -> str | None:
     with engine.connect() as conn:
-        return MigrationContext.configure(conn, opts={"version_table": target.version_table}).get_current_revision()
+        return MigrationContext.configure(
+            conn, opts={"version_table": target.version_table}
+        ).get_current_revision()
 
 
 def _run(engine: Engine, target: Target, fn, *args) -> None:
@@ -103,12 +119,20 @@ def ensure_schema(engine: Engine, target: Target, auto_upgrade: bool = True) -> 
         upgrade(engine, target)
         return "adopted"
     if have is not None and not auto_upgrade:
-        raise SchemaOutOfDate(f"{target.name} database is at {have}, code expects {latest}; "
-                              "back it up, then run `verdictlog db upgrade`")
+        raise SchemaOutOfDate(
+            f"{target.name} database is at {have}, code expects {latest}; "
+            "back it up, then run `verdictlog db upgrade`"
+        )
     upgrade(engine, target)
     return "created" if have is None else "upgraded"
 
 
-def revision(engine: Engine, target: Target, message: str, autogenerate: bool = True, rev_id: str | None = None):
+def revision(
+    engine: Engine, target: Target, message: str, autogenerate: bool = True, rev_id: str | None = None
+):
     """For contributors: write a new migration script by comparing models with a database at head."""
-    _run(engine, target, lambda cfg: command.revision(cfg, message=message, autogenerate=autogenerate, rev_id=rev_id))
+    _run(
+        engine,
+        target,
+        lambda cfg: command.revision(cfg, message=message, autogenerate=autogenerate, rev_id=rev_id),
+    )

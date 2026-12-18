@@ -1,10 +1,10 @@
 """OpenAI / CrewAI adapters (mocked) and FHIR case export."""
-from _db import db_url
 
 import json
 from types import SimpleNamespace
 
 import pytest
+from _db import db_url
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
@@ -25,19 +25,26 @@ STREAM = "agent-actions"
 
 @pytest.fixture
 def ledger(tmp_path):
-    settings = Settings(database_url=db_url(tmp_path),
-                        keys_dir=str(tmp_path / "keys"), checkpoint_interval_seconds=0,
-                        rate_limit_per_minute=100_000)
+    settings = Settings(
+        database_url=db_url(tmp_path),
+        keys_dir=str(tmp_path / "keys"),
+        checkpoint_interval_seconds=0,
+        rate_limit_per_minute=100_000,
+    )
     app = create_app(settings)
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as s:
         org = service.create_org(s, "acme", "Acme")
-        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        key = service.create_api_key(
+            s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"]
+        )
         s.commit()
     tc = TestClient(app, headers={"Authorization": f"Bearer {key}"})
     assert tc.post("/v1/streams", json={"name": STREAM, "profile": "generic.v1"}).status_code == 201
-    assert tc.post("/v1/streams", json={"name": "prior-auth", "profile": "us.prior_auth.v1"}).status_code == 201
+    assert (
+        tc.post("/v1/streams", json={"name": "prior-auth", "profile": "us.prior_auth.v1"}).status_code == 201
+    )
 
     def client():
         pl = Verdictlog(api_key=key, base_url="http://testserver", retries=0)
@@ -81,8 +88,12 @@ def test_openai_records_completion_and_tools(ledger):
     resp = _tool_response()
     raw = _FakeOpenAI(resp)
     vl = VerdictlogOpenAI(
-        raw, ledger["client"](), STREAM, agent_id="bot",
-        fingerprinter=Fingerprinter(SECRET), model="gpt-test",
+        raw,
+        ledger["client"](),
+        STREAM,
+        agent_id="bot",
+        fingerprinter=Fingerprinter(SECRET),
+        model="gpt-test",
     )
     out = vl.chat.completions.create(
         model="gpt-test",
@@ -102,8 +113,12 @@ def test_openai_records_completion_and_tools(ledger):
 
 def test_crewai_step_and_wrap_tool(ledger):
     rec = VerdictlogCrewRecorder(
-        ledger["client"](), STREAM, agent_id="crew", subject="case-crew",
-        fingerprinter=Fingerprinter(SECRET), model="crew-model",
+        ledger["client"](),
+        STREAM,
+        agent_id="crew",
+        subject="case-crew",
+        fingerprinter=Fingerprinter(SECRET),
+        model="crew-model",
     )
     rec.step_callback({"tool": "lookup", "raw": "member 9"})
     ev = ledger["events"]()
@@ -123,17 +138,27 @@ def test_crewai_step_and_wrap_tool(ledger):
 
 def test_fhir_bundle_from_case(ledger, tmp_path):
     c = ledger["client"]()
-    c.log("prior-auth", {
-        "type": "decision.proposed", "subject": "case-fhir",
-        "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
-        "outcome": "deny", "policy": {"id": "LS", "version": "1"}, "confidence": "0.9",
-        "evidence": {"inputs": "a" * 64},
-    })
-    c.log("prior-auth", {
-        "type": "decision.finalized", "subject": "case-fhir",
-        "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
-        "outcome": "deny",
-    })
+    c.log(
+        "prior-auth",
+        {
+            "type": "decision.proposed",
+            "subject": "case-fhir",
+            "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
+            "outcome": "deny",
+            "policy": {"id": "LS", "version": "1"},
+            "confidence": "0.9",
+            "evidence": {"inputs": "a" * 64},
+        },
+    )
+    c.log(
+        "prior-auth",
+        {
+            "type": "decision.finalized",
+            "subject": "case-fhir",
+            "actor": {"type": "ai", "id": "pa", "model": "m", "model_version": "1"},
+            "outcome": "deny",
+        },
+    )
     c.checkpoint("prior-auth")
     pack = fetch_case_pack(c, "prior-auth", "case-fhir")
     bundle = case_to_fhir_bundle(pack)
@@ -141,7 +166,7 @@ def test_fhir_bundle_from_case(ledger, tmp_path):
     types = [e["resource"]["resourceType"] for e in bundle["entry"]]
     assert types.count("AuditEvent") >= 2
     assert "Provenance" in types
-    text = json.dumps(bundle)                                   # every own system/extension under the project namespace
+    text = json.dumps(bundle)  # every own system/extension under the project namespace
     assert "verdictlog.dev" not in text and text.count("https://github.com/Patil1707/verdictlog/fhir/") >= 5
     path = write_case_pack(pack, tmp_path / "case.fhir.json", format="fhir")
     loaded = json.loads(path.read_text())

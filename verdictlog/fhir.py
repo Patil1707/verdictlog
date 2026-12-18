@@ -11,6 +11,7 @@ hashes and the Merkle checkpoint so a receiver can still check the ledger.
     pack = fetch_case_pack(client, "prior-auth", "case-8812")
     bundle = case_to_fhir_bundle(pack)
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -53,18 +54,27 @@ def _audit_event(step: dict, *, stream: str, subject: str, pack: dict) -> dict:
     ev_type = step.get("type") or "unknown"
     outcome = step.get("outcome")
     recorded = step.get("received_at") or pack.get("generated_at")
-    entity = [{
-        "what": {"display": subject},
-        "type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/audit-entity-type",
-                             "code": "2", "display": "System Object"}]},
-        "name": subject,
-        "detail": [
-            {"type": "entry_hash", "valueString": step.get("entry_hash") or ""},
-            {"type": "leaf_hash", "valueString": step.get("leaf_hash") or ""},
-            {"type": "seq", "valueString": str(step.get("seq") or "")},
-            {"type": "stream", "valueString": stream},
-        ],
-    }]
+    entity = [
+        {
+            "what": {"display": subject},
+            "type": {
+                "coding": [
+                    {
+                        "system": "http://terminology.hl7.org/CodeSystem/audit-entity-type",
+                        "code": "2",
+                        "display": "System Object",
+                    }
+                ]
+            },
+            "name": subject,
+            "detail": [
+                {"type": "entry_hash", "valueString": step.get("entry_hash") or ""},
+                {"type": "leaf_hash", "valueString": step.get("leaf_hash") or ""},
+                {"type": "seq", "valueString": str(step.get("seq") or "")},
+                {"type": "stream", "valueString": stream},
+            ],
+        }
+    ]
     return {
         "resourceType": "AuditEvent",
         "id": _id("ae", f"{stream}:{step.get('seq')}"),
@@ -72,21 +82,30 @@ def _audit_event(step: dict, *, stream: str, subject: str, pack: dict) -> dict:
         "subtype": [{"coding": [_coding(SYSTEM_EVENT, ev_type)]}],
         "action": "E",
         "recorded": recorded,
-        "outcome": "0" if (outcome not in ("error", "deny") or step.get("type") == "decision.finalized") else "4",
+        "outcome": "0"
+        if (outcome not in ("error", "deny") or step.get("type") == "decision.finalized")
+        else "4",
         "outcomeDesc": outcome,
         "agent": [_agent_for(step.get("actor"))],
         "source": {
             "site": pack.get("base_url") or "verdictlog",
             "observer": {"display": "Verdictlog"},
-            "type": [{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/security-source-type",
-                                  "code": "4", "display": "Application Server"}]}],
+            "type": [
+                {
+                    "coding": [
+                        {
+                            "system": "http://terminology.hl7.org/CodeSystem/security-source-type",
+                            "code": "4",
+                            "display": "Application Server",
+                        }
+                    ]
+                }
+            ],
         },
         "entity": entity,
         "extension": [
-            {"url": f"{NS}/StructureDefinition/signature",
-             "valueString": step.get("signature") or ""},
-            {"url": f"{NS}/StructureDefinition/key-id",
-             "valueString": step.get("key_id") or ""},
+            {"url": f"{NS}/StructureDefinition/signature", "valueString": step.get("signature") or ""},
+            {"url": f"{NS}/StructureDefinition/key-id", "valueString": step.get("key_id") or ""},
         ],
     }
 
@@ -104,17 +123,35 @@ def _provenance(pack: dict) -> dict:
     body = cp.get("body") or {}
     agents = []
     if pack.get("proposed"):
-        agents.append({
-            "type": {"coding": [_coding("http://terminology.hl7.org/CodeSystem/provenance-participant-type",
-                                        "composer", "Composer")]},
-            "who": {"display": (pack["proposed"].get("actor") or {}).get("id") or "ai"},
-        })
+        agents.append(
+            {
+                "type": {
+                    "coding": [
+                        _coding(
+                            "http://terminology.hl7.org/CodeSystem/provenance-participant-type",
+                            "composer",
+                            "Composer",
+                        )
+                    ]
+                },
+                "who": {"display": (pack["proposed"].get("actor") or {}).get("id") or "ai"},
+            }
+        )
     for rev in pack.get("reviews") or []:
-        agents.append({
-            "type": {"coding": [_coding("http://terminology.hl7.org/CodeSystem/provenance-participant-type",
-                                        "verifier", "Verifier")]},
-            "who": {"display": (rev.get("actor") or {}).get("id") or "reviewer"},
-        })
+        agents.append(
+            {
+                "type": {
+                    "coding": [
+                        _coding(
+                            "http://terminology.hl7.org/CodeSystem/provenance-participant-type",
+                            "verifier",
+                            "Verifier",
+                        )
+                    ]
+                },
+                "who": {"display": (rev.get("actor") or {}).get("id") or "reviewer"},
+            }
+        )
     return {
         "resourceType": "Provenance",
         "id": _id("prov", f"{stream}:{subject}"),
@@ -122,18 +159,26 @@ def _provenance(pack: dict) -> dict:
         "recorded": pack.get("generated_at"),
         "activity": {"coding": [_coding(SYSTEM_EVENT, "case_evidence", "Verdictlog case evidence")]},
         "agent": agents or [{"who": {"display": "verdictlog"}}],
-        "entity": [{
-            "role": "source",
-            "what": {"display": f"verdictlog:{stream}/{subject}"},
-            "extension": [
-                {"url": f"{NS}/StructureDefinition/merkle-root",
-                 "valueString": body.get("root_hash") or ""},
-                {"url": f"{NS}/StructureDefinition/tree-size",
-                 "valueString": str(body.get("tree_size") or "")},
-                {"url": f"{NS}/StructureDefinition/checkpoint-signature",
-                 "valueString": cp.get("signature") or ""},
-            ],
-        }],
+        "entity": [
+            {
+                "role": "source",
+                "what": {"display": f"verdictlog:{stream}/{subject}"},
+                "extension": [
+                    {
+                        "url": f"{NS}/StructureDefinition/merkle-root",
+                        "valueString": body.get("root_hash") or "",
+                    },
+                    {
+                        "url": f"{NS}/StructureDefinition/tree-size",
+                        "valueString": str(body.get("tree_size") or ""),
+                    },
+                    {
+                        "url": f"{NS}/StructureDefinition/checkpoint-signature",
+                        "valueString": cp.get("signature") or "",
+                    },
+                ],
+            }
+        ],
     }
 
 
@@ -167,6 +212,7 @@ def case_to_fhir_bundle(pack: dict, *, bundle_type: str = "collection") -> dict[
 
 def write_fhir_bundle(pack: dict, path) -> str:
     from pathlib import Path
+
     bundle = case_to_fhir_bundle(pack)
     out = Path(path)
     if out.suffix.lower() != ".json":

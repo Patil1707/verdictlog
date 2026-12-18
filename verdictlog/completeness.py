@@ -10,10 +10,11 @@ and basic coverage stats.
     report = compare_subjects(ledger_subjects, expected_subjects)
     print(format_completeness(report))
 """
+
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Iterable
 
 
 def _utcnow() -> str:

@@ -18,6 +18,7 @@ With fail_closed=True a tool does not run if its request can't be recorded.
 
 Requires: pip install "verdictlog[langchain]"
 """
+
 from __future__ import annotations
 
 import threading
@@ -33,15 +34,19 @@ except ImportError as e:  # pragma: no cover
 from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError
 
-__all__ = ["VerdictlogCallbackHandler", "RecordingError"]
+__all__ = ["RecordingError", "VerdictlogCallbackHandler"]
 
 
 def _model_name(serialized: dict | None, metadata: dict | None, kwargs: dict) -> str | None:
     md = metadata or {}
     params = kwargs.get("invocation_params") or {}
-    for v in (md.get("ls_model_name"), params.get("model"), params.get("model_name"),
-              ((serialized or {}).get("kwargs") or {}).get("model"),
-              ((serialized or {}).get("kwargs") or {}).get("model_name")):
+    for v in (
+        md.get("ls_model_name"),
+        params.get("model"),
+        params.get("model_name"),
+        ((serialized or {}).get("kwargs") or {}).get("model"),
+        ((serialized or {}).get("kwargs") or {}).get("model_name"),
+    ):
         if v:
             return str(v)
     return None
@@ -50,7 +55,9 @@ def _model_name(serialized: dict | None, metadata: dict | None, kwargs: dict) ->
 def _text(value: Any) -> str:
     """A stable text form of prompts and outputs, for fingerprinting only."""
     if hasattr(value, "generations"):  # LLMResult
-        return "\n".join(getattr(g, "text", "") or str(getattr(g, "message", "")) for gs in value.generations for g in gs)
+        return "\n".join(
+            getattr(g, "text", "") or str(getattr(g, "message", "")) for gs in value.generations for g in gs
+        )
     if isinstance(value, list):
         return "\n".join(_text(v) for v in value)
     if hasattr(value, "content"):
@@ -59,15 +66,31 @@ def _text(value: Any) -> str:
 
 
 class VerdictlogCallbackHandler(BaseCallbackHandler):
-    def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "langchain-agent",
-                 subject: str | None = None, fingerprinter: Fingerprinter | None = None,
-                 record_model_calls: bool = True, fail_closed: bool = False,
-                 model: str | None = None, model_version: str | None = None,
-                 model_digest: str | None = None):
+    def __init__(
+        self,
+        client: Verdictlog,
+        stream: str,
+        *,
+        agent_id: str = "langchain-agent",
+        subject: str | None = None,
+        fingerprinter: Fingerprinter | None = None,
+        record_model_calls: bool = True,
+        fail_closed: bool = False,
+        model: str | None = None,
+        model_version: str | None = None,
+        model_digest: str | None = None,
+    ):
         super().__init__()
-        self.recorder = Recorder(client=client, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
-                                 fail_closed=fail_closed)
+        self.recorder = Recorder(
+            client=client,
+            stream=stream,
+            agent_id=agent_id,
+            model=model,
+            model_version=model_version,
+            model_digest=model_digest,
+            fingerprinter=fingerprinter,
+            fail_closed=fail_closed,
+        )
         self.subject = subject
         self.record_model_calls = record_model_calls
         # LangChain only propagates a handler's exception (and so stops the tool) when raise_error is set.
@@ -80,9 +103,9 @@ class VerdictlogCallbackHandler(BaseCallbackHandler):
     # -- bookkeeping -----------------------------------------------------------
     def _root(self, run_id: UUID) -> UUID:
         root, seen = run_id, set()
-        while self._parents.get(root) is not None and root not in seen:
+        while (parent := self._parents.get(root)) is not None and root not in seen:
             seen.add(root)
-            root = self._parents[root]
+            root = parent
         return root
 
     def _track(self, run_id: UUID, parent_run_id: UUID | None) -> str:
@@ -111,10 +134,14 @@ class VerdictlogCallbackHandler(BaseCallbackHandler):
         with self._lock:
             self._runs[run_id] = {"subject": subject, "model": model, "prompt": prompt, "t": time.monotonic()}
 
-    def on_chat_model_start(self, serialized, messages, *, run_id, parent_run_id=None, tags=None, metadata=None, **kwargs):
+    def on_chat_model_start(
+        self, serialized, messages, *, run_id, parent_run_id=None, tags=None, metadata=None, **kwargs
+    ):
         self._model_start(serialized, _text(messages), run_id, parent_run_id, metadata, kwargs)
 
-    def on_llm_start(self, serialized, prompts, *, run_id, parent_run_id=None, tags=None, metadata=None, **kwargs):
+    def on_llm_start(
+        self, serialized, prompts, *, run_id, parent_run_id=None, tags=None, metadata=None, **kwargs
+    ):
         self._model_start(serialized, "\n".join(prompts), run_id, parent_run_id, metadata, kwargs)
 
     def on_llm_end(self, response, *, run_id, parent_run_id=None, **kwargs):
@@ -128,8 +155,18 @@ class VerdictlogCallbackHandler(BaseCallbackHandler):
             self.recorder.model_call(run["subject"], run["model"], run["prompt"], None, run["t"], error=error)
 
     # -- tool calls ------------------------------------------------------------
-    def on_tool_start(self, serialized, input_str, *, run_id, parent_run_id=None, tags=None, metadata=None,
-                      inputs=None, **kwargs):
+    def on_tool_start(
+        self,
+        serialized,
+        input_str,
+        *,
+        run_id,
+        parent_run_id=None,
+        tags=None,
+        metadata=None,
+        inputs=None,
+        **kwargs,
+    ):
         subject = self._track(run_id, parent_run_id)
         tool = (serialized or {}).get("name") or kwargs.get("name") or "tool"
         args = inputs if inputs is not None else input_str

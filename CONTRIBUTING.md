@@ -32,7 +32,14 @@ VL_TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/postgres pytest
 3. If you change the database schema, add an Alembic migration under `verdictlog/migrations/`.
 4. If you change what is signed or how it is verified, update [docs/SPEC.md](docs/SPEC.md) and keep old records verifiable.
 5. Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
-6. Run `pytest` and open a pull request. GitHub runs the tests on Linux, Windows and macOS.
+6. Run the same checks as CI, then open a pull request. GitHub runs the tests on Linux, Windows and macOS.
+
+```bash
+ruff check . && ruff format --check .   # lint and formatting (`ruff format .` fixes formatting)
+mypy                                    # type check
+bandit -q -r verdictlog -x verdictlog/migrations
+pytest --cov                            # tests, with a coverage floor
+```
 
 ## Checks on every pull request
 

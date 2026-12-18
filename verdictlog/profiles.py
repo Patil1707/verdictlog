@@ -10,19 +10,19 @@ profiles ("rule packs") can be installed as separate Python packages that
 declare an entry point in the `verdictlog.profiles` group; they are picked up
 automatically at start-up. See docs/RULE_PACKS.md.
 """
+
 from __future__ import annotations
 
+import logging
 from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from statistics import median
 from importlib.metadata import entry_points
-from typing import Callable, Iterable
-import logging
+from statistics import median
 
 from .reviewers import attestation_key, enrollment_key, verify_attestation
 from .schema import DECISION_TYPES, Event
-
 
 log = logging.getLogger("verdictlog.profiles")
 ENTRY_POINT_GROUP = "verdictlog.profiles"
@@ -34,7 +34,9 @@ class Rule:
     title: str
     severity: str  # "high" | "medium" | "low"
     check: Callable[[dict], bool]
-    reference: str | None = None     # the law or policy this rule maps to, e.g. "Cal. Health & Safety Code 1367.01"
+    reference: str | None = (
+        None  # the law or policy this rule maps to, e.g. "Cal. Health & Safety Code 1367.01"
+    )
     description: str | None = None
 
 
@@ -46,23 +48,33 @@ class Profile:
     human_roles: set[str] | None = None
     rules: list[Rule] = field(default_factory=list)
     version: str = "1"
-    tier: str = "community"          # "community" (built in) or the pack's own label, e.g. "commercial"
-    source: str = "verdictlog"       # the package that provided it
+    tier: str = "community"  # "community" (built in) or the pack's own label, e.g. "commercial"
+    source: str = "verdictlog"  # the package that provided it
 
     def validate(self, ev: Event) -> None:
-        if (self.outcomes is not None and ev.type in DECISION_TYPES and ev.outcome is not None
-                and ev.outcome not in self.outcomes):
-            raise ValueError(f"outcome '{ev.outcome}' not allowed by profile {self.name}: {sorted(self.outcomes)}")
-        if self.human_roles is not None and ev.actor.type == "human":
-            if ev.actor.role not in self.human_roles:
-                raise ValueError(f"human role '{ev.actor.role}' not allowed by profile {self.name}: "
-                                 f"{sorted(self.human_roles)}")
+        if (
+            self.outcomes is not None
+            and ev.type in DECISION_TYPES
+            and ev.outcome is not None
+            and ev.outcome not in self.outcomes
+        ):
+            raise ValueError(
+                f"outcome '{ev.outcome}' not allowed by profile {self.name}: {sorted(self.outcomes)}"
+            )
+        if (
+            self.human_roles is not None
+            and ev.actor.type == "human"
+            and ev.actor.role not in self.human_roles
+        ):
+            raise ValueError(
+                f"human role '{ev.actor.role}' not allowed by profile {self.name}: {sorted(self.human_roles)}"
+            )
 
 
 REVIEWER_EVENTS = ("reviewer.enrolled", "credential.verified")
 
 
-def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
+def group_subjects(events: list[dict]) -> OrderedDict[str, dict]:
     """events: [{"seq", "received_at", "event"}] in seq order -> per-subject view.
 
     Reviewer enrolment and credential events describe people, not cases: they
@@ -80,10 +92,21 @@ def group_subjects(events: list[dict]) -> "OrderedDict[str, dict]":
         if t == "credential.verified":
             ctx["credentials"].setdefault(ev["subject"], []).append((item["seq"], ev))
             continue
-        s = subjects.setdefault(ev["subject"], {"subject": ev["subject"], "events": [], "proposed": None,
-                                                "reviews": [], "review_items": [], "views": [],
-                                                "final": None, "notified": False, "external_review": None,
-                                                "ctx": ctx})
+        s = subjects.setdefault(
+            ev["subject"],
+            {
+                "subject": ev["subject"],
+                "events": [],
+                "proposed": None,
+                "reviews": [],
+                "review_items": [],
+                "views": [],
+                "final": None,
+                "notified": False,
+                "external_review": None,
+                "ctx": ctx,
+            },
+        )
         s["events"].append(item)
         if t == "decision.proposed" and ev["actor"]["type"] == "ai":
             s["proposed"] = ev
@@ -109,7 +132,7 @@ EXTERNAL_REVIEW_OUTCOMES = ("overturned", "upheld")
 # ---------- US prior authorization ----------
 PA_CLINICAL = {"physician", "nurse", "pharmacist", "psychologist", "dentist"}
 RUBBER_STAMP_MS = 60_000
-LATE_RECORD = timedelta(hours=48)   # an event recorded this long after it says it happened is flagged
+LATE_RECORD = timedelta(hours=48)  # an event recorded this long after it says it happened is flagged
 # Review time the ledger saw for itself. An event counts as "sent live" when the ledger received it within
 # LIVE_WINDOW of the time it says it happened (or it gives no time of its own). For a clinical review whose
 # reviewer's evidence view and review were both sent live, the gap between the two received_at times is
@@ -126,7 +149,9 @@ def is_adverse(s):
 def _denied_without_clinician(s):
     if not is_adverse(s):
         return False
-    return s["final"]["actor"]["type"] != "human" or not any(r["actor"].get("role") in PA_CLINICAL for r in s["reviews"])
+    return s["final"]["actor"]["type"] != "human" or not any(
+        r["actor"].get("role") in PA_CLINICAL for r in s["reviews"]
+    )
 
 
 def _non_clinical_reviewer(s):
@@ -136,8 +161,12 @@ def _non_clinical_reviewer(s):
 def _rubber_stamp(s):
     if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] in ("deny", "partial")):
         return False
-    return any(r["outcome"] == s["proposed"]["outcome"] and r.get("duration_ms") is not None
-               and r["duration_ms"] < RUBBER_STAMP_MS for r in s["reviews"])
+    return any(
+        r["outcome"] == s["proposed"]["outcome"]
+        and r.get("duration_ms") is not None
+        and r["duration_ms"] < RUBBER_STAMP_MS
+        for r in s["reviews"]
+    )
 
 
 def _not_notified(s):
@@ -166,7 +195,7 @@ def _sent_live(item) -> bool:
     if received is None:
         return False
     if not item["event"].get("occurred_at"):
-        return True                       # no time of its own: the ledger's receipt time is the time
+        return True  # no time of its own: the ledger's receipt time is the time
     happened = _parse_ts(item["event"]["occurred_at"])
     return happened is not None and abs(received - happened) <= LIVE_WINDOW
 
@@ -201,21 +230,27 @@ def _signed_by_enrolled_key(item, ctx) -> bool:
     org, stream = ctx.get("org"), ctx.get("stream")
     if not org or not stream:
         return False
-    return any(seq < item["seq"] and enrollment_key(attrs) == key and verify_attestation(ev, org, stream, attrs)
-               for seq, attrs in ctx["keys"].get(ev["actor"]["id"], []))
+    return any(
+        seq < item["seq"] and enrollment_key(attrs) == key and verify_attestation(ev, org, stream, attrs)
+        for seq, attrs in ctx["keys"].get(ev["actor"]["id"], [])
+    )
 
 
 def _current_check(item, ctx, kind: str, state: str | None = None) -> bool:
     """The reviewer's latest earlier check of this kind (and state) is verified and unexpired at review time."""
     ev = item["event"]
-    checks = [c for seq, c in ctx["credentials"].get(ev["actor"]["id"], [])
-              if seq < item["seq"] and c.get("attrs", {}).get("check", "npi") == kind
-              and (state is None or c.get("attrs", {}).get("license_state") == state)]
+    checks = [
+        c
+        for seq, c in ctx["credentials"].get(ev["actor"]["id"], [])
+        if seq < item["seq"]
+        and c.get("attrs", {}).get("check", "npi") == kind
+        and (state is None or c.get("attrs", {}).get("license_state") == state)
+    ]
     if not checks or checks[-1]["outcome"] != "verified":
         return False
     raw_expiry = checks[-1].get("attrs", {}).get("expires_at")
     expires = _parse_ts(raw_expiry)
-    if raw_expiry and expires is None:      # an expiry we can't read is not a current check
+    if raw_expiry and expires is None:  # an expiry we can't read is not a current check
         return False
     when = _parse_ts(ev.get("occurred_at") or item.get("received_at"))
     return expires is None or when is None or when <= expires
@@ -240,8 +275,12 @@ def _viewed_evidence_first(item, s) -> bool:
 def _short_clinical_review(s):
     if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] in ("deny", "partial")):
         return False
-    return any(it["event"]["outcome"] == s["proposed"]["outcome"] and (ms := _review_ms(it, s)) is not None
-               and ms < RUBBER_STAMP_MS for it in _clinical_review_items(s))
+    return any(
+        it["event"]["outcome"] == s["proposed"]["outcome"]
+        and (ms := _review_ms(it, s)) is not None
+        and ms < RUBBER_STAMP_MS
+        for it in _clinical_review_items(s)
+    )
 
 
 def _claimed_time_unsupported(s):
@@ -273,8 +312,9 @@ def _review_time_missing(s):
     if not (is_adverse(s) and s["proposed"] and s["proposed"]["outcome"] == s["final"]["outcome"]):
         return False
     items = _adverse_clinical(s)
-    return bool(items) and all(it["event"].get("duration_ms") is None and ledger_review_ms(it, s) is None
-                               for it in items)
+    return bool(items) and all(
+        it["event"].get("duration_ms") is None and ledger_review_ms(it, s) is None for it in items
+    )
 
 
 def _late_record(s):
@@ -308,65 +348,125 @@ def _no_evidence_viewed(s):
 
 PRIOR_AUTH = Profile(
     name="us.prior_auth.v1",
-    description=("Community baseline for US health plan prior authorization with AI assistance: four starter "
-                 "checks for testing and self-hosting. Not mapped to a specific state law; not legal advice."),
+    description=(
+        "Community baseline for US health plan prior authorization with AI assistance: four starter "
+        "checks for testing and self-hosting. Not mapped to a specific state law; not legal advice."
+    ),
     outcomes={"approve", "deny", "partial", "pend"},
     human_roles=PA_CLINICAL | {"non_clinical"},
     rules=[
-        Rule("adverse_without_clinician", "Denial not decided by a licensed clinician", "high", _denied_without_clinician),
+        Rule(
+            "adverse_without_clinician",
+            "Denial not decided by a licensed clinician",
+            "high",
+            _denied_without_clinician,
+        ),
         Rule("non_clinical_reviewer", "Denial reviewed by a non-clinician", "high", _non_clinical_reviewer),
-        Rule("rubber_stamp", "Clinician agreed with an AI denial in under 60 seconds", "medium", _rubber_stamp),
+        Rule(
+            "rubber_stamp", "Clinician agreed with an AI denial in under 60 seconds", "medium", _rubber_stamp
+        ),
         Rule("not_notified", "Decision finalized but member not notified", "medium", _not_notified),
     ],
 )
 
 PRIOR_AUTH_V2 = Profile(
     name="us.prior_auth.v2",
-    description=("Community baseline v2: the v1 checks plus proof of clinical review. Each denial's clinical "
-                 "review should be signed with the reviewer's own enrolled key (passkey or Ed25519), made by a "
-                 "reviewer with a current NPI check and a current state licence check (in the case's "
-                 "jurisdiction, if given), and preceded by the reviewer opening the case evidence. "
-                 "Findings are signals to investigate, not legal conclusions; not legal advice."),
+    description=(
+        "Community baseline v2: the v1 checks plus proof of clinical review. Each denial's clinical "
+        "review should be signed with the reviewer's own enrolled key (passkey or Ed25519), made by a "
+        "reviewer with a current NPI check and a current state licence check (in the case's "
+        "jurisdiction, if given), and preceded by the reviewer opening the case evidence. "
+        "Findings are signals to investigate, not legal conclusions; not legal advice."
+    ),
     outcomes=PRIOR_AUTH.outcomes,
     human_roles=PRIOR_AUTH.human_roles,
     version="2",
     rules=[
-        Rule("adverse_without_clinician", "Denial not decided by a licensed clinician", "high",
-             _denied_without_agreeing_clinician, description="No clinician's review agrees with the final denial, "
-                                                             "or the final decision was not made by a person."),
+        Rule(
+            "adverse_without_clinician",
+            "Denial not decided by a licensed clinician",
+            "high",
+            _denied_without_agreeing_clinician,
+            description="No clinician's review agrees with the final denial, "
+            "or the final decision was not made by a person.",
+        ),
         PRIOR_AUTH.rules[1],
-        Rule("final_contradicts_clinician", "Denial finalized against the clinician's last review", "high",
-             _final_contradicts_clinician, description="The latest clinical review said something other than "
-                                                       "the final decision (for example the clinician approved)."),
-        Rule("rubber_stamp", "Short review: clinician agreed with an AI denial in under 60 seconds", "medium",
-             _short_clinical_review, description="Uses the shorter of the claimed review time and the time the "
-                                                 "ledger measured. A short review is a signal to look closer, not "
-                                                 "proof the review was inadequate."),
-        Rule("review_time_unsupported", "Claimed review time is longer than the ledger observed", "high",
-             _claimed_time_unsupported, description="The review's duration_ms is more than a minute longer than "
-                                                    "the time between the ledger receiving the reviewer's first "
-                                                    "evidence view and their review (both sent live). The "
-                                                    "ledger's clock can't be set by the integration."),
-        Rule("review_time_missing", "Review time not recorded for a denial's clinical review", "low",
-             _review_time_missing, description="No duration_ms, and the ledger couldn't time the review itself "
-                                               "(evidence view and review not sent live)."),
+        Rule(
+            "final_contradicts_clinician",
+            "Denial finalized against the clinician's last review",
+            "high",
+            _final_contradicts_clinician,
+            description="The latest clinical review said something other than "
+            "the final decision (for example the clinician approved).",
+        ),
+        Rule(
+            "rubber_stamp",
+            "Short review: clinician agreed with an AI denial in under 60 seconds",
+            "medium",
+            _short_clinical_review,
+            description="Uses the shorter of the claimed review time and the time the "
+            "ledger measured. A short review is a signal to look closer, not "
+            "proof the review was inadequate.",
+        ),
+        Rule(
+            "review_time_unsupported",
+            "Claimed review time is longer than the ledger observed",
+            "high",
+            _claimed_time_unsupported,
+            description="The review's duration_ms is more than a minute longer than "
+            "the time between the ledger receiving the reviewer's first "
+            "evidence view and their review (both sent live). The "
+            "ledger's clock can't be set by the integration.",
+        ),
+        Rule(
+            "review_time_missing",
+            "Review time not recorded for a denial's clinical review",
+            "low",
+            _review_time_missing,
+            description="No duration_ms, and the ledger couldn't time the review itself "
+            "(evidence view and review not sent live).",
+        ),
         PRIOR_AUTH.rules[3],
-        Rule("unsigned_review", "Denial's clinical review not signed by the reviewer's enrolled key", "high",
-             _unsigned_review, description="Without the reviewer's own signature the record shows the system "
-                                           "said a clinician decided, not that the clinician did."),
-        Rule("uncredentialed_reviewer", "Reviewer's NPI check missing, failed or expired at the time of review",
-             "high", _uncredentialed_reviewer, description="Identity check against the NPI registry. An NPI "
-                                                           "alone does not show the reviewer is licensed."),
-        Rule("unlicensed_reviewer", "No current state licence verification for the reviewer at the time of review",
-             "high", _unlicensed_reviewer, description="Latest state_license check (in the case's jurisdiction, "
-                                                       "when the decision names one) is missing, failed or "
-                                                       "expired."),
-        Rule("no_evidence_viewed", "Reviewer opened no case evidence before deciding", "medium",
-             _no_evidence_viewed, description="No review.evidence_viewed event by the reviewer for this "
-                                              "case before their review."),
-        Rule("late_record", "Recorded more than 48 hours after it says it happened", "medium", _late_record,
-             description="The event's own occurred_at is long before the ledger received it. Can be a late batch "
-                         "upload; can also be backdating. The ledger's received_at is the time it can vouch for."),
+        Rule(
+            "unsigned_review",
+            "Denial's clinical review not signed by the reviewer's enrolled key",
+            "high",
+            _unsigned_review,
+            description="Without the reviewer's own signature the record shows the system "
+            "said a clinician decided, not that the clinician did.",
+        ),
+        Rule(
+            "uncredentialed_reviewer",
+            "Reviewer's NPI check missing, failed or expired at the time of review",
+            "high",
+            _uncredentialed_reviewer,
+            description="Identity check against the NPI registry. An NPI "
+            "alone does not show the reviewer is licensed.",
+        ),
+        Rule(
+            "unlicensed_reviewer",
+            "No current state licence verification for the reviewer at the time of review",
+            "high",
+            _unlicensed_reviewer,
+            description="Latest state_license check (in the case's jurisdiction, "
+            "when the decision names one) is missing, failed or "
+            "expired.",
+        ),
+        Rule(
+            "no_evidence_viewed",
+            "Reviewer opened no case evidence before deciding",
+            "medium",
+            _no_evidence_viewed,
+            description="No review.evidence_viewed event by the reviewer for this case before their review.",
+        ),
+        Rule(
+            "late_record",
+            "Recorded more than 48 hours after it says it happened",
+            "medium",
+            _late_record,
+            description="The event's own occurred_at is long before the ledger received it. Can be a late batch "
+            "upload; can also be backdating. The ledger's received_at is the time it can vouch for.",
+        ),
     ],
 )
 
@@ -394,7 +494,7 @@ def _as_profiles(obj) -> Iterable[Profile]:
 def load_plugins(eps=None) -> list[str]:
     """Load installed rule packs. A broken pack is logged and skipped; it never stops the server."""
     loaded = []
-    for ep in (entry_points(group=ENTRY_POINT_GROUP) if eps is None else eps):
+    for ep in entry_points(group=ENTRY_POINT_GROUP) if eps is None else eps:
         try:
             for p in _as_profiles(ep.load()):
                 if p.source == "verdictlog":
@@ -407,16 +507,30 @@ def load_plugins(eps=None) -> list[str]:
 
 
 def describe(profile: Profile) -> dict:
-    return {"name": profile.name, "description": profile.description, "version": profile.version,
-            "tier": profile.tier, "source": profile.source,
-            "rules": [{"key": r.key, "title": r.title, "severity": r.severity, "reference": r.reference,
-                       "description": r.description}
-                      for r in profile.rules]}
+    return {
+        "name": profile.name,
+        "description": profile.description,
+        "version": profile.version,
+        "tier": profile.tier,
+        "source": profile.source,
+        "rules": [
+            {
+                "key": r.key,
+                "title": r.title,
+                "severity": r.severity,
+                "reference": r.reference,
+                "description": r.description,
+            }
+            for r in profile.rules
+        ],
+    }
 
 
-WEIGHTS_CHANGED = ("AI recommendations under one model name and version came from different weights (a different "
-                   "actor.model_digest), so the label alone doesn't say which model decided. Can be a fine-tune, "
-                   "re-quantization or file swap without a version change. Lists the cases after the first digest.")
+WEIGHTS_CHANGED = (
+    "AI recommendations under one model name and version came from different weights (a different "
+    "actor.model_digest), so the label alone doesn't say which model decided. Can be a fine-tune, "
+    "re-quantization or file swap without a version change. Lists the cases after the first digest."
+)
 
 
 def _model_digests(subjects: dict) -> tuple[dict, list[str]]:
@@ -429,7 +543,7 @@ def _model_digests(subjects: dict) -> tuple[dict, list[str]]:
         actor = (s["proposed"] or {}).get("actor") or {}
         if not actor.get("model_digest"):
             continue
-        label, d = f'{actor["model"]} {actor["model_version"]}', actor["model_digest"]
+        label, d = f"{actor['model']} {actor['model_version']}", actor["model_digest"]
         digests.setdefault(label, Counter())[d] += 1
         if first.setdefault(label, d) != d:
             changed.append(s["subject"])
@@ -440,28 +554,62 @@ def summarize(profile: Profile, events: list[dict]) -> dict:
     subjects = group_subjects(events)
     finals = [s for s in subjects.values() if s["final"]]
     adverse = [s for s in finals if is_adverse(s)]
-    signed = sum(1 for s in subjects.values() for it in s["review_items"]
-                 if _signed_by_enrolled_key(it, s["ctx"]))
-    review_ms = [r["duration_ms"] for s in subjects.values() for r in s["reviews"] if r.get("duration_ms") is not None]
-    ledger_ms = [ms for s in subjects.values() for it in _clinical_review_items(s)
-                 if (ms := ledger_review_ms(it, s)) is not None]
-    overrides = sum(1 for s in subjects.values() if s["proposed"] and s["reviews"]
-                    and s["reviews"][-1]["outcome"] != s["proposed"]["outcome"])
-    versions = Counter(f'{s["proposed"]["actor"]["model"]} {s["proposed"]["actor"]["model_version"]}'
-                       for s in subjects.values() if s["proposed"])
+    signed = sum(
+        1 for s in subjects.values() for it in s["review_items"] if _signed_by_enrolled_key(it, s["ctx"])
+    )
+    review_ms = [
+        r["duration_ms"] for s in subjects.values() for r in s["reviews"] if r.get("duration_ms") is not None
+    ]
+    ledger_ms = [
+        ms
+        for s in subjects.values()
+        for it in _clinical_review_items(s)
+        if (ms := ledger_review_ms(it, s)) is not None
+    ]
+    overrides = sum(
+        1
+        for s in subjects.values()
+        if s["proposed"] and s["reviews"] and s["reviews"][-1]["outcome"] != s["proposed"]["outcome"]
+    )
+    versions = Counter(
+        f"{s['proposed']['actor']['model']} {s['proposed']['actor']['model_version']}"
+        for s in subjects.values()
+        if s["proposed"]
+    )
     findings = []
     for rule in profile.rules:
         hits = [s["subject"] for s in subjects.values() if rule.check(s)]
-        findings.append({"rule": rule.key, "title": rule.title, "severity": rule.severity,
-                         "reference": rule.reference, "description": rule.description, "count": len(hits), "subjects": hits[:200]})
+        findings.append(
+            {
+                "rule": rule.key,
+                "title": rule.title,
+                "severity": rule.severity,
+                "reference": rule.reference,
+                "description": rule.description,
+                "count": len(hits),
+                "subjects": hits[:200],
+            }
+        )
     digests, weight_changes = _model_digests(subjects)
-    if digests:   # only streams that record model digests get this check
-        findings.append({"rule": "model_weights_changed", "title": "Same model version, different weights",
-                         "severity": "medium", "reference": None, "description": WEIGHTS_CHANGED,
-                         "count": len(weight_changes), "subjects": weight_changes[:200]})
+    if digests:  # only streams that record model digests get this check
+        findings.append(
+            {
+                "rule": "model_weights_changed",
+                "title": "Same model version, different weights",
+                "severity": "medium",
+                "reference": None,
+                "description": WEIGHTS_CHANGED,
+                "count": len(weight_changes),
+                "subjects": weight_changes[:200],
+            }
+        )
     return {
-        "profile": profile.name, "profile_version": profile.version, "profile_tier": profile.tier,
-        "profile_source": profile.source, "subjects": len(subjects), "finalized": len(finals),
+        "profile": profile.name,
+        "profile_version": profile.version,
+        "profile_tier": profile.tier,
+        "profile_source": profile.source,
+        "subjects": len(subjects),
+        "finalized": len(finals),
         "outcomes": dict(Counter(s["final"]["outcome"] for s in finals)),
         "adverse": len(adverse),
         "adverse_ai_involved": sum(1 for s in adverse if s["proposed"]),

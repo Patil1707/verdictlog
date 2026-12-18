@@ -20,6 +20,7 @@ SHA-256 of a manifest of lines "<file sha256>  <relative path>\\n" sorted by
 path, so anyone can recompute it (`--manifest` prints the lines). Compute it
 once at startup: hashing large weights takes a while.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +30,14 @@ from pathlib import Path
 
 import httpx
 
-__all__ = ["MODEL_DIGEST", "normalize_digest", "file_sha256", "weights_manifest", "weights_digest", "ollama_digest"]
+__all__ = [
+    "MODEL_DIGEST",
+    "file_sha256",
+    "normalize_digest",
+    "ollama_digest",
+    "weights_digest",
+    "weights_manifest",
+]
 
 MODEL_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _CHUNK = 1 << 20
@@ -40,7 +48,7 @@ def normalize_digest(value: str) -> str:
     v = value.strip().lower()
     for prefix in ("sha256:", "sha256-"):
         if v.startswith(prefix):
-            v = v[len(prefix):]
+            v = v[len(prefix) :]
     if not re.fullmatch(r"[0-9a-f]{64}", v):
         raise ValueError(f"not a SHA-256 digest: {value!r}")
     return "sha256:" + v
@@ -85,8 +93,9 @@ def weights_digest(path: str | os.PathLike) -> str:
     return "sha256:" + hashlib.sha256(manifest.encode("utf-8")).hexdigest()
 
 
-def ollama_digest(model: str, base_url: str = "http://localhost:11434", *, transport=None,
-                  timeout: float = 10.0) -> str:
+def ollama_digest(
+    model: str, base_url: str = "http://localhost:11434", *, transport=None, timeout: float = 10.0
+) -> str:
     """The digest of a model pulled into Ollama: the SHA-256 of its manifest, which names every layer
     (weights, template, parameters) by its own SHA-256. Accepts the API base with or without /v1."""
     base = base_url.rstrip("/").removesuffix("/v1")

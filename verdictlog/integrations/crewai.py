@@ -23,6 +23,7 @@ CrewAI's callback shapes vary by version; this adapter accepts the common
 step/task objects and dict-like payloads. Install CrewAI in your app
 (`pip install crewai`); Verdictlog does not pin it.
 """
+
 from __future__ import annotations
 
 import time
@@ -32,7 +33,7 @@ from typing import Any
 from ..client import Fingerprinter, Verdictlog
 from ._recorder import Recorder, RecordingError, safe_ref, safe_short
 
-__all__ = ["VerdictlogCrewRecorder", "RecordingError"]
+__all__ = ["RecordingError", "VerdictlogCrewRecorder"]
 
 
 def _attr(obj: Any, *names: str, default=None):
@@ -57,14 +58,31 @@ def _text(value: Any) -> str:
 
 
 class VerdictlogCrewRecorder:
-    def __init__(self, client: Verdictlog, stream: str, *, agent_id: str = "crewai-agent",
-                 subject: str | None = None, fingerprinter: Fingerprinter | None = None,
-                 fail_closed: bool = False, model: str | None = None, model_version: str | None = None,
-                 model_digest: str | None = None):
+    def __init__(
+        self,
+        client: Verdictlog,
+        stream: str,
+        *,
+        agent_id: str = "crewai-agent",
+        subject: str | None = None,
+        fingerprinter: Fingerprinter | None = None,
+        fail_closed: bool = False,
+        model: str | None = None,
+        model_version: str | None = None,
+        model_digest: str | None = None,
+    ):
         self.subject = subject or f"crew:{uuid.uuid4().hex[:12]}"
-        self.recorder = Recorder(client=client, stream=stream, agent_id=agent_id, model=model,
-                                 model_version=model_version, model_digest=model_digest, fingerprinter=fingerprinter,
-                                 fail_closed=fail_closed, extra_attrs={"framework": "crewai"})
+        self.recorder = Recorder(
+            client=client,
+            stream=stream,
+            agent_id=agent_id,
+            model=model,
+            model_version=model_version,
+            model_digest=model_digest,
+            fingerprinter=fingerprinter,
+            fail_closed=fail_closed,
+            extra_attrs={"framework": "crewai"},
+        )
 
     def step_callback(self, step_output: Any) -> None:
         """Pass to Crew(..., step_callback=rec.step_callback)."""
@@ -75,13 +93,11 @@ class VerdictlogCrewRecorder:
         if tool:
             started = self.recorder.requested(subject, str(tool), text, model=self.recorder.model)
             err = _attr(step_output, "error", default=None)
-            self.recorder.executed(subject, str(tool), started,
-                                   result=None if err else text, error=err)
+            self.recorder.executed(subject, str(tool), started, result=None if err else text, error=err)
             return
         # Thought / finish style steps → model call
         model = _attr(step_output, "model", default=self.recorder.model)
-        self.recorder.model_call(subject, model, text, text, time.monotonic(),
-                                 kind="crew_step")
+        self.recorder.model_call(subject, model, text, text, time.monotonic(), kind="crew_step")
 
     def task_callback(self, task_output: Any) -> None:
         """Pass to Crew(..., task_callback=rec.task_callback)."""
@@ -89,14 +105,17 @@ class VerdictlogCrewRecorder:
         name = safe_short(_attr(task_output, "name", "description", default="task"), "task")
         result = _text(task_output)
         started = time.monotonic()
-        self.recorder.send({
-            "type": "action.executed", "subject": subject,
-            "actor": self.recorder.ai_actor(),
-            "outcome": "ok",
-            "duration_ms": 0,
-            "evidence": self.recorder._evidence(result=result),
-            "attrs": self.recorder._attrs(kind="crew_task", task=name),
-        })
+        self.recorder.send(
+            {
+                "type": "action.executed",
+                "subject": subject,
+                "actor": self.recorder.ai_actor(),
+                "outcome": "ok",
+                "duration_ms": 0,
+                "evidence": self.recorder._evidence(result=result),
+                "attrs": self.recorder._attrs(kind="crew_task", task=name),
+            }
+        )
         _ = started
 
     def wrap_tool(self, tool: Any) -> Any:
@@ -128,7 +147,7 @@ class VerdictlogCrewRecorder:
         try:
             setattr(tool, run_attr, wrapped)
             return tool
-        except Exception:
+        except Exception:  # noqa: BLE001 - any refusal to set the attribute means we wrap instead
             # Immutable tool objects: return a tiny proxy
             class _Proxy:
                 def __init__(self, inner):

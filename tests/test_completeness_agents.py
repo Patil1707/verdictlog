@@ -1,7 +1,7 @@
 """Completeness report, Agents SDK hooks (duck-typed), FastAPI middleware."""
-from _db import db_url
 
 import pytest
+from _db import db_url
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
@@ -22,15 +22,20 @@ STREAM = "agent-actions"
 
 @pytest.fixture
 def ledger(tmp_path):
-    settings = Settings(database_url=db_url(tmp_path),
-                        keys_dir=str(tmp_path / "keys"), checkpoint_interval_seconds=0,
-                        rate_limit_per_minute=100_000)
+    settings = Settings(
+        database_url=db_url(tmp_path),
+        keys_dir=str(tmp_path / "keys"),
+        checkpoint_interval_seconds=0,
+        rate_limit_per_minute=100_000,
+    )
     app = create_app(settings)
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as s:
         org = service.create_org(s, "acme", "Acme")
-        key = service.create_api_key(s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"])
+        key = service.create_api_key(
+            s, org, ["events:write", "records:read", "checkpoints:write", "streams:admin"]
+        )
         s.commit()
     tc = TestClient(app, headers={"Authorization": f"Bearer {key}"})
     assert tc.post("/v1/streams", json={"name": STREAM, "profile": "generic.v1"}).status_code == 201
@@ -46,11 +51,16 @@ def ledger(tmp_path):
 def test_completeness_lists_gaps(ledger):
     c = ledger["client"]()
     for sub in ("a", "b"):
-        c.log(STREAM, {
-            "type": "action.executed", "subject": sub,
-            "actor": {"type": "system", "id": "t"}, "outcome": "ok",
-            "attrs": {"tool": "x"},
-        })
+        c.log(
+            STREAM,
+            {
+                "type": "action.executed",
+                "subject": sub,
+                "actor": {"type": "system", "id": "t"},
+                "outcome": "ok",
+                "attrs": {"tool": "x"},
+            },
+        )
     records = c.records(STREAM)
     have = subjects_from_records(records)
     report = compare_subjects(have, ["a", "b", "c"], stream=STREAM)
@@ -67,8 +77,13 @@ def test_completeness_lists_gaps(ledger):
 @pytest.mark.anyio
 async def test_openai_agents_hooks_record_tools(ledger):
     hooks = VerdictlogRunHooks(
-        ledger["client"](), STREAM, agent_id="agent", subject="case-agents",
-        fingerprinter=Fingerprinter(SECRET), model="gpt-test", model_version="1",
+        ledger["client"](),
+        STREAM,
+        agent_id="agent",
+        subject="case-agents",
+        fingerprinter=Fingerprinter(SECRET),
+        model="gpt-test",
+        model_version="1",
     )
 
     class Ctx:

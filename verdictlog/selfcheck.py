@@ -15,6 +15,7 @@ When a stream fails, or recovers, it logs at CRITICAL (or WARNING) and, if
 configured, POSTs a JSON alert to a webhook, signed with HMAC-SHA256 in
 X-Verdictlog-Signature when a secret is set.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -63,26 +64,48 @@ def _now() -> str:
 
 
 class SelfChecker:
-    def __init__(self, session_factory, keys: KeyRing, interval: int = 300, webhook_url: str = "",
-                 webhook_secret: str = "", log_origin: str = "localhost", http: httpx.Client | None = None):
+    def __init__(
+        self,
+        session_factory,
+        keys: KeyRing,
+        interval: int = 300,
+        webhook_url: str = "",
+        # An empty secret means webhooks are off, not a built-in password.
+        webhook_secret: str = "",  # nosec B107
+        log_origin: str = "localhost",
+        http: httpx.Client | None = None,
+    ):
         self.session_factory, self.keys, self.interval = session_factory, keys, interval
         self.webhook_url, self.webhook_secret, self.log_origin = webhook_url, webhook_secret, log_origin
         self.http = http
-        self.seen: dict[int, tuple[int, str]] = {}      # stream id -> (size, root) at the last good check
-        self.status: dict[int, dict] = {}               # stream id -> latest result
+        self.seen: dict[int, tuple[int, str]] = {}  # stream id -> (size, root) at the last good check
+        self.status: dict[int, dict] = {}  # stream id -> latest result
         self.lock = threading.Lock()
 
     # ---------- checking ----------
     def check_stream(self, s, org: Org, st: Stream) -> dict:
         # Read the head and the latest checkpoint before the records: anything committed before these
         # reads must still be among the records read after them, even with writers running.
-        head_seq, head_hash = s.execute(select(Stream.head_seq, Stream.head_hash).where(Stream.id == st.id)).one()
-        cp = s.scalars(select(Checkpoint).where(Checkpoint.stream_id == st.id)
-                       .order_by(Checkpoint.tree_size.desc()).limit(1)).first()
+        head_seq, head_hash = s.execute(
+            select(Stream.head_seq, Stream.head_hash).where(Stream.id == st.id)
+        ).one()
+        cp = s.scalars(
+            select(Checkpoint)
+            .where(Checkpoint.stream_id == st.id)
+            .order_by(Checkpoint.tree_size.desc())
+            .limit(1)
+        ).first()
         rows = list(s.scalars(select(Record).where(Record.stream_id == st.id).order_by(Record.seq)))
-        result = {"org": org.slug, "stream": st.name, "checked_at": _now(), "records": len(rows),
-                  "checkpoint_size": cp.tree_size if cp else None, "status": "ok", "error": None}
-        ok, n, err = verify_stream_records(rows, self.keys)
+        result = {
+            "org": org.slug,
+            "stream": st.name,
+            "checked_at": _now(),
+            "records": len(rows),
+            "checkpoint_size": cp.tree_size if cp else None,
+            "status": "ok",
+            "error": None,
+        }
+        ok, _n, err = verify_stream_records(rows, self.keys)
         if ok:
             err = self._extra_checks(st, rows, head_seq, head_hash, cp)
         if err:
@@ -93,19 +116,26 @@ class SelfChecker:
 
     def _extra_checks(self, st: Stream, rows: list, head_seq: int, head_hash: str, cp) -> str | None:
         if len(rows) < head_seq or (head_seq and rows[head_seq - 1].entry_hash != head_hash):
-            return (f"the stream's head says {head_seq} records ending in {head_hash[:16]}..., but the stored "
-                    f"records don't match it (records removed or changed outside Verdictlog)")
+            return (
+                f"the stream's head says {head_seq} records ending in {head_hash[:16]}..., but the stored "
+                f"records don't match it (records removed or changed outside Verdictlog)"
+            )
         leaves = [bytes.fromhex(r.leaf_hash) for r in rows]
         if cp is not None:
             body = json.loads(cp.body_json)
             pub = self.keys.public_hex(cp.key_id)
-            if (body.get("kind") != "checkpoint" or body.get("tree_size") != cp.tree_size or not pub
-                    or not verify(pub, hashlib.sha256(canonical_bytes(body)).digest(), cp.signature)):
+            if (
+                body.get("kind") != "checkpoint"
+                or body.get("tree_size") != cp.tree_size
+                or not pub
+                or not verify(pub, hashlib.sha256(canonical_bytes(body)).digest(), cp.signature)
+            ):
                 return f"checkpoint at size {cp.tree_size}: signature invalid"
             if cp.tree_size > len(rows):
                 return f"checkpoint covers {cp.tree_size} records but only {len(rows)} are stored (records removed)"
-            if (merkle.root(leaves[:cp.tree_size]).hex() != body.get("root_hash")
-                    or rows[cp.tree_size - 1].entry_hash != body.get("chain_head")):
+            if merkle.root(leaves[: cp.tree_size]).hex() != body.get("root_hash") or rows[
+                cp.tree_size - 1
+            ].entry_hash != body.get("chain_head"):
                 return f"records no longer match the checkpoint at size {cp.tree_size} (history changed)"
         prev = self.seen.get(st.id)
         if prev:
@@ -113,8 +143,10 @@ class SelfChecker:
             if len(rows) < size:
                 return f"the log shrank from {size} to {len(rows)} records since the last self-check"
             if merkle.root(leaves[:size]).hex() != root:
-                return (f"the first {size} records changed since the last self-check, though every signature "
-                        "still checks: history was rewritten and re-signed with the ledger's key")
+                return (
+                    f"the first {size} records changed since the last self-check, though every signature "
+                    "still checks: history was rewritten and re-signed with the ledger's key"
+                )
         return None
 
     def run(self, org_id: int | None = None) -> list[dict]:
@@ -126,11 +158,17 @@ class SelfChecker:
                 org = s.get(Org, st.org_id)
                 try:
                     res = self.check_stream(s, org, st)
-                except Exception as e:  # noqa: BLE001 - an unreadable stream is itself a failure
+                except Exception as e:
                     log.exception("self-check of %s/%s could not run", org.slug, st.name)
-                    res = {"org": org.slug, "stream": st.name, "checked_at": _now(), "records": None,
-                           "checkpoint_size": None, "status": "failed",
-                           "error": f"check could not run: {type(e).__name__}"}
+                    res = {
+                        "org": org.slug,
+                        "stream": st.name,
+                        "checked_at": _now(),
+                        "records": None,
+                        "checkpoint_size": None,
+                        "status": "failed",
+                        "error": f"check could not run: {type(e).__name__}",
+                    }
                 before = self.status.get(st.id, {}).get("status")
                 seen = res.pop("_seen", None)
                 if seen:
@@ -158,10 +196,19 @@ class SelfChecker:
             log.warning("integrity restored: %s passes its self-check again", where)
         if not self.webhook_url:
             return
-        payload = {"event": "integrity.failed" if failed else "integrity.restored", "log_origin": self.log_origin,
-                   "org": res["org"], "stream": res["stream"], "error": res["error"], "detected_at": res["checked_at"],
-                   "text": (f"Verdictlog integrity alarm: {where} failed its self-check: {res['error']}" if failed
-                            else f"Verdictlog: {where} passes its self-check again")}
+        payload = {
+            "event": "integrity.failed" if failed else "integrity.restored",
+            "log_origin": self.log_origin,
+            "org": res["org"],
+            "stream": res["stream"],
+            "error": res["error"],
+            "detected_at": res["checked_at"],
+            "text": (
+                f"Verdictlog integrity alarm: {where} failed its self-check: {res['error']}"
+                if failed
+                else f"Verdictlog: {where} passes its self-check again"
+            ),
+        }
         body = json.dumps(payload, separators=(",", ":")).encode()
         headers = {"Content-Type": "application/json"}
         if self.webhook_secret:

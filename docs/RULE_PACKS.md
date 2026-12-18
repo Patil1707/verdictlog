@@ -14,20 +14,26 @@ returns `True` when the case breaks the rule.
 # my_rules/ca.py
 from verdictlog.profiles import PA_CLINICAL, Profile, Rule, is_adverse
 
+
 def denial_without_physician(case):
-    return is_adverse(case) and not any(
-        r["actor"].get("role") == "physician" for r in case["reviews"])
+    return is_adverse(case) and not any(r["actor"].get("role") == "physician" for r in case["reviews"])
+
 
 PROFILE = Profile(
     name="us.ca.example.2026.v1",
     description="Example pack: medical-necessity denials need a physician",
     version="2026.1",
-    tier="commercial",                 # or "community", or your own label
+    tier="commercial",  # or "community", or your own label
     outcomes={"approve", "deny", "partial", "pend"},
     human_roles=PA_CLINICAL | {"non_clinical"},
     rules=[
-        Rule("denial_without_physician", "Denial not reviewed by a physician", "high",
-             denial_without_physician, reference="(the statute or policy section this enforces)"),
+        Rule(
+            "denial_without_physician",
+            "Denial not reviewed by a physician",
+            "high",
+            denial_without_physician,
+            reference="(the statute or policy section this enforces)",
+        ),
     ],
 )
 ```

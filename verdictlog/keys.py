@@ -12,9 +12,11 @@ of statements to accept a genuine new key, and reject a key nobody vouched for.
 Statements are kept in "rotations.json" beside the keys.
 (Swap this class for a KMS/HSM-backed one in production deployments.)
 """
+
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -37,7 +39,9 @@ def key_id_for(public_raw: bytes) -> str:
 
 def verify(public_key_hex: str, message: bytes, signature_hex: str) -> bool:
     try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex)).verify(bytes.fromhex(signature_hex), message)
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex)).verify(
+            bytes.fromhex(signature_hex), message
+        )
         return True
     except (InvalidSignature, ValueError):
         return False
@@ -46,6 +50,7 @@ def verify(public_key_hex: str, message: bytes, signature_hex: str) -> bool:
 def rotation_digest(body: dict) -> bytes:
     """What both keys sign in a rotation statement: SHA-256 of the canonical body."""
     from .canonical import canonical_bytes
+
     return hashlib.sha256(canonical_bytes(body)).digest()
 
 
@@ -59,10 +64,14 @@ def follow_rotations(trusted: dict[str, str], statements) -> tuple[dict[str, str
     for st in statements if isinstance(statements, list) else []:
         try:
             b = st["body"]
-            if (b.get("kind") != "key_rotation" or b.get("algorithm") != "Ed25519"
-                    or not isinstance(b.get("public_key"), str) or not _HEX64.match(b["public_key"])
-                    or b.get("key_id") != key_id_for(bytes.fromhex(b["public_key"]))
-                    or not isinstance(b.get("previous_key_id"), str)):
+            if (
+                b.get("kind") != "key_rotation"
+                or b.get("algorithm") != "Ed25519"
+                or not isinstance(b.get("public_key"), str)
+                or not _HEX64.match(b["public_key"])
+                or b.get("key_id") != key_id_for(bytes.fromhex(b["public_key"]))
+                or not isinstance(b.get("previous_key_id"), str)
+            ):
                 continue
             good.append(st)
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -80,8 +89,10 @@ def follow_rotations(trusted: dict[str, str], statements) -> tuple[dict[str, str
             if prev not in keys or new in keys:
                 continue
             d = rotation_digest(b)
-            if not (verify(keys[prev], d, str(st.get("signature", "")))
-                    and verify(b["public_key"], d, str(st.get("new_key_signature", "")))):
+            if not (
+                verify(keys[prev], d, str(st.get("signature", "")))
+                and verify(b["public_key"], d, str(st.get("new_key_signature", "")))
+            ):
                 continue
             if prev in forked:
                 msg = f"key {prev} signed more than one successor; none of them is accepted"
@@ -106,7 +117,7 @@ class KeyRing:
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name == "posix":
-            os.chmod(self.dir, 0o700)   # private keys: owner only
+            os.chmod(self.dir, 0o700)  # private keys: owner only
         self._keys: dict[str, _Key] = {}
         self._load()
         if not self._keys:
@@ -135,8 +146,9 @@ class KeyRing:
         raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         kid = key_id_for(raw)
         gen = max((k.generation for k in self._keys.values()), default=0) + 1
-        pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                 serialization.NoEncryption())
+        pem = priv.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
         # Created owner-read/write only (0600), and never over an existing file.
         fd = os.open(self.dir / f"{gen:04d}-{kid}.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
@@ -160,15 +172,26 @@ class KeyRing:
         have = {(st["body"]["previous_key_id"], st["body"]["key_id"]) for st in existing}
         ordered = sorted(self._keys.values(), key=lambda k: k.generation)
         added = []
-        for prev, new in zip(ordered, ordered[1:]):
+        for prev, new in itertools.pairwise(ordered):
             if (prev.key_id, new.key_id) in have:
                 continue
-            body = {"v": 1, "kind": "key_rotation", "algorithm": "Ed25519", "previous_key_id": prev.key_id,
-                    "key_id": new.key_id, "public_key": new.public_hex,
-                    "issued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            body = {
+                "v": 1,
+                "kind": "key_rotation",
+                "algorithm": "Ed25519",
+                "previous_key_id": prev.key_id,
+                "key_id": new.key_id,
+                "public_key": new.public_hex,
+                "issued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
             d = rotation_digest(body)
-            added.append({"body": body, "signature": prev.private.sign(d).hex(),
-                          "new_key_signature": new.private.sign(d).hex()})
+            added.append(
+                {
+                    "body": body,
+                    "signature": prev.private.sign(d).hex(),
+                    "new_key_signature": new.private.sign(d).hex(),
+                }
+            )
         if added:
             tmp = self.dir / (ROTATIONS_FILE + ".tmp")
             tmp.write_text(json.dumps(existing + added, indent=2), encoding="utf-8")
@@ -188,8 +211,15 @@ class KeyRing:
 
     def public_keys(self) -> list[dict]:
         act = self.active.key_id
-        return [{"key_id": k.key_id, "algorithm": "Ed25519", "public_key": k.public_hex, "active": k.key_id == act}
-                for k in sorted(self._keys.values(), key=lambda k: k.generation)]
+        return [
+            {
+                "key_id": k.key_id,
+                "algorithm": "Ed25519",
+                "public_key": k.public_hex,
+                "active": k.key_id == act,
+            }
+            for k in sorted(self._keys.values(), key=lambda k: k.generation)
+        ]
 
     def public_hex(self, key_id: str) -> str | None:
         k = self._keys.get(key_id)

@@ -24,6 +24,17 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Model digests: `actor.model_digest` (`sha256:...`) records the exact weights behind an AI decision. `verdictlog.weights` and `verdictlog model-digest` compute it for a model file, a folder (a manifest of every file, including tokenizer and chat template) or a model in Ollama. The Recorder, the OpenAI, OpenAI Agents, LangChain and CrewAI integrations and the MCP server and proxy (`--model-digest`) take it; the report lists digests per model version and flags 'Same model version, different weights'; the console shows them. Spec section 1.2.
 - [examples/medgemma_prior_auth.py](examples/medgemma_prior_auth.py): a MedGemma 2 prior-authorization agent (via Ollama, or `--scripted` with no model) reading synthetic FHIR records through tools, with every call, recommendation and clinician sign-off recorded; an unreviewed AI denial is flagged.
 
+### Fixed
+
+- OpenAI integration: with `fail_closed=True`, a tool call that could not be recorded now raises `RecordingError` instead of going ahead unrecorded.
+- MCP proxy: when the upstream server itself fails (not a tool error), the failure is recorded as `action.executed` with outcome `error`.
+- An API key whose organisation no longer exists no longer authenticates, and checkpointing skips streams without an organisation.
+- `verdictlog verify` closes the key, witness and state files it reads.
+
+### Changed
+
+- CI now runs Ruff (lint and format), mypy, Bandit and a coverage floor; the code base passes all of them.
+
 ## [0.1.0] - 2026-12-11
 
 First public version.

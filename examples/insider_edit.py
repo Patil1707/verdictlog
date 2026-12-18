@@ -14,6 +14,7 @@ For the smarter attack, re-signing everything with the ledger's own key, see ins
 
 Only for the demo's own throwaway database.
 """
+
 import argparse
 import json
 import sqlite3
@@ -51,16 +52,22 @@ if a.undo:
     if not backup.exists():
         sys.exit("nothing to undo")
     saved = json.loads(backup.read_text(encoding="utf-8"))
-    without_guard(lambda: con.execute("UPDATE records SET entry_json = ? WHERE id = ?",
-                                      (saved["entry_json"], saved["id"])))
+    without_guard(
+        lambda: con.execute(
+            "UPDATE records SET entry_json = ? WHERE id = ?", (saved["entry_json"], saved["id"])
+        )
+    )
     backup.unlink()
     print(f"Restored record #{saved['seq']}. The checker should pass again.")
     sys.exit(0)
 
 if backup.exists():
     sys.exit("already edited; run with --undo first")
-rows = con.execute("SELECT r.id, r.seq, r.entry_json FROM records r JOIN streams s ON s.id = r.stream_id "
-                   "WHERE s.name = ? AND r.event_type = 'decision.reviewed' ORDER BY r.seq", (a.stream,)).fetchall()
+rows = con.execute(
+    "SELECT r.id, r.seq, r.entry_json FROM records r JOIN streams s ON s.id = r.stream_id "
+    "WHERE s.name = ? AND r.event_type = 'decision.reviewed' ORDER BY r.seq",
+    (a.stream,),
+).fetchall()
 for rid, seq, entry_json in rows:
     entry = json.loads(entry_json)
     ev = entry.get("event", {})
@@ -74,10 +81,15 @@ for rid, seq, entry_json in rows:
         except sqlite3.DatabaseError as e:
             print(f"The database refused the edit: {e}")
             print("An insider who owns the database drops the guard and edits anyway...")
-            without_guard(lambda: con.execute("UPDATE records SET entry_json = ? WHERE id = ?",
-                                              (json.dumps(entry), rid)))
+            without_guard(
+                lambda entry=entry, rid=rid: con.execute(
+                    "UPDATE records SET entry_json = ? WHERE id = ?", (json.dumps(entry), rid)
+                )
+            )
         con.commit()
-        print(f"Edited record #{seq} (case {ev.get('subject')}): review time {ms // 1000} seconds -> 6 minutes.")
+        print(
+            f"Edited record #{seq} (case {ev.get('subject')}): review time {ms // 1000} seconds -> 6 minutes."
+        )
         print("Now run the checker or press Verify in the console. Undo with: python insider_edit.py --undo")
         break
 else:
