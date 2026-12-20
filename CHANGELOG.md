@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
 ### Added
 
 - `verdictlog --version`.

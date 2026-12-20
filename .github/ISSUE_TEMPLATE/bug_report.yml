@@ -32,7 +32,7 @@ body:
     id: version
     attributes:
       label: Verdictlog version
-      placeholder: "0.2.1 (verdictlog --version)"
+      placeholder: "0.2.2 (verdictlog --version)"
   - type: input
     id: env
     attributes:
