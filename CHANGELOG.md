@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
+### Changed
+
+- The TypeScript client is published to npm as [`@verdictlog/client`](https://www.npmjs.com/package/@verdictlog/client); releases publish it from GitHub Actions with trusted publishing and provenance.
+- Publishing to PyPI and npm now waits for a maintainer's approval in GitHub Actions.
+- The release steps in CONTRIBUTING.md list every file that carries the version.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

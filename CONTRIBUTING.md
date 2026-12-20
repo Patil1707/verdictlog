@@ -52,9 +52,10 @@ GitHub runs these automatically, and the test jobs must pass before a change can
 
 ## Releasing (maintainer)
 
-1. Move the "Unreleased" notes in `CHANGELOG.md` under a new version heading, and set the same version in `pyproject.toml`.
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The release workflow tests and builds it, creates the GitHub Release from the changelog, publishes the Docker image to `ghcr.io/patil1707/verdictlog`, and publishes to PyPI.
+1. Move the "Unreleased" notes in `CHANGELOG.md` under a new version heading, and set the same version in `pyproject.toml`, `verdictlog/__init__.py`, `clients/typescript/package.json` (and its lock file), and the Helm chart (`Chart.yaml` and the image tag in `values.yaml`).
+2. Commit, then tag and push: `git tag v0.2.1 && git push origin v0.2.1`.
+3. The release workflow tests and builds it, creates the GitHub Release from the changelog and publishes the Docker image to `ghcr.io/patil1707/verdictlog`.
+4. Approve the `pypi` and `npm` deployments in the workflow run; they then publish to PyPI and npm with provenance.
 
 ## Licensing of contributions
 

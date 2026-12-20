@@ -33,7 +33,7 @@ curl https://witness.example.org/v1/keys # the witness's own public key, and the
 The stack is the published `ghcr.io/patil1707/verdictlog` image running `verdictlog witness` (as a
 non-root user, read-only filesystem, no Linux capabilities) behind [Caddy](https://caddyserver.com),
 which gets and renews the TLS certificate and exposes only `/v1/*`. Pin an image version in production:
-`VERDICTLOG_VERSION=0.2.0 docker compose up -d`.
+`VERDICTLOG_VERSION=0.2.1 docker compose up -d`.
 
 ## Connect a log to it
 

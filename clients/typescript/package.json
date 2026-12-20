@@ -1,6 +1,6 @@
 {
   "name": "@verdictlog/client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TypeScript client for Verdictlog — log AI decisions and fetch evidence packs",
   "type": "module",
   "main": "./dist/index.js",

@@ -9,9 +9,9 @@ name: release
 #
 # One-time PyPI setup on pypi.org: Account -> Publishing -> add a "pending publisher" with
 #   project: verdictlog, owner: Patil1707, repository: verdictlog, workflow: release.yml, environment: pypi
-# One-time npm setup: create the free "verdictlog" organization on npmjs.com, publish 0.2.0 once by
-#   hand (cd clients/typescript && npm login && npm publish), then in the package's settings add a
-#   trusted publisher: GitHub Actions, Patil1707/verdictlog, workflow release.yml, environment npm.
+# One-time npm setup: in the package's settings on npmjs.com add a trusted publisher: GitHub Actions,
+#   Patil1707/verdictlog, workflow release.yml, environment npm, with "npm publish" allowed.
+# The pypi and npm environments require a maintainer's approval in GitHub Actions before they publish.
 # No API token is stored in GitHub: PyPI and npm trust this workflow directly (trusted publishing),
 # and the uploads carry signed attestations of where they were built.
 # Until that setup is done, only those jobs fail; the GitHub Release and Docker image still publish.
