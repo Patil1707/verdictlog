@@ -583,7 +583,7 @@ Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/
 
 | Path | What |
 |---|---|
-| [`clients/typescript/`](clients/typescript/) | Node 18+ client (`log`, `report`, `Fingerprinter`) |
+| [`clients/typescript/`](clients/typescript/) | Node 18+ client (`log`, `report`, `Fingerprinter`): `npm install @verdictlog/client` |
 | [`examples/rulepacks/lending/`](examples/rulepacks/lending/) | Community profile `us.lending.adverse_action.v1` |
 | [`examples/rulepacks/hiring/`](examples/rulepacks/hiring/) | Community profile `us.hiring.screening.v1` |
 | [`deploy/helm/verdictlog/`](deploy/helm/verdictlog/) | Helm chart (ledger + witness + Postgres) |
@@ -607,7 +607,6 @@ Version 0.2, early. The cryptography and proofs are tested against an independen
 
 Coming next:
 
-- Releases on PyPI (`pip install verdictlog`) and npm (`@verdictlog/client`); the release pipeline is ready
 - A public witness run by an independent organisation
 - More key stores: Google Cloud KMS, Azure Key Vault and PKCS#11 HSMs (they plug into `verdictlog.kms`)
 - A completeness report: compare case counts with claims systems and the prior-auth metrics payers publish
