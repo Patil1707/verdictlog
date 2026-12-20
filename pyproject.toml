@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "verdictlog"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tamper-evident, independently verifiable records of AI decisions, with outside witnesses."
 readme = "README.md"
 license = "Apache-2.0"
@@ -39,6 +39,8 @@ Changelog = "https://github.com/Patil1707/verdictlog/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 server = []                                   # kept so older install commands still work
 postgres = ["psycopg[binary]>=3.1"]
+aws = ["boto3>=1.40"]                         # signing keys in AWS KMS (verdictlog.kms)
+timestamps = ["rfc3161-client>=1.0.3"]        # RFC 3161 timestamps on checkpoints
 langchain = ["langchain-core>=0.3"]
 mcp = ["mcp>=2"]
 openai = ["openai>=1.40"]
@@ -46,6 +48,7 @@ agents = ["openai-agents>=0.2"]
 crewai = ["crewai>=0.70"]
 dev = [
   "pytest>=8", "pytest-cov>=5", "langchain-core>=0.3", "mcp>=2", "anyio>=4",
+  "rfc3161-client>=1.0.3", "boto3>=1.40",
   "ruff>=0.15", "mypy>=1.13", "bandit>=1.8",
 ]
 

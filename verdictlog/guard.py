@@ -1,6 +1,6 @@
 """Append-only guard: database triggers that refuse changes to sealed history.
 
-Records and witness cosignatures can only be inserted. A checkpoint can only
+Records, stored Merkle nodes, witness cosignatures and timestamps can only be inserted. A checkpoint can only
 be inserted, except for its witness_status label. UPDATE, DELETE (and on
 Postgres TRUNCATE) are refused by the database itself, so neither a bug nor a
 careless query nor the application's own database user can rewrite history.
@@ -11,74 +11,64 @@ triggers. So on Postgres, run the server as a role that does not own the tables
 rights changes history anyway, the hash chain, the signatures and the outside
 witness still show it.
 
-Installed by migration 0002; the functions here let tests and the insider
+Installed by migration 0002 (merkle_nodes by 0003, timestamps by 0004); the functions here let tests and the insider
 demos remove it the way a database owner could.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
 
 # Columns of a checkpoint that make up the signed tree head; only witness_status may change.
 CHECKPOINT_SEALED = ("stream_id", "tree_size", "body_json", "root_hash", "key_id", "signature", "issued_at")
-SQLITE_TRIGGERS = (
-    "vl_records_no_update",
-    "vl_records_no_delete",
-    "vl_cosignatures_no_update",
-    "vl_cosignatures_no_delete",
-    "vl_checkpoints_no_update",
-    "vl_checkpoints_no_delete",
-)
-PG_TRIGGERS = (
-    "vl_records_append_only",
-    "vl_records_no_truncate",
-    "vl_cosignatures_append_only",
-    "vl_cosignatures_no_truncate",
-    "vl_checkpoints_append_only",
-    "vl_checkpoints_no_truncate",
-)
+INSERT_ONLY = ("records", "cosignatures", "merkle_nodes", "timestamps")
+TABLES = (*INSERT_ONLY, "checkpoints")
+SQLITE_TRIGGERS = tuple(f"vl_{t}_no_{op}" for t in TABLES for op in ("update", "delete"))
+PG_TRIGGERS = tuple(f"vl_{t}_{kind}" for t in TABLES for kind in ("append_only", "no_truncate"))
 MESSAGE = "verdictlog: sealed history is append-only"
 
 
-def _sqlite_install() -> list[str]:
+def _sqlite_install(tables: Iterable[str]) -> list[str]:
     out = []
-    for table in ("records", "cosignatures"):
+    for table in tables:
+        if table == "checkpoints":
+            cols = ", ".join(CHECKPOINT_SEALED)
+            out.append(
+                f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_update BEFORE UPDATE OF {cols} ON checkpoints "
+                f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
+            )
+            out.append(
+                f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_delete BEFORE DELETE ON checkpoints "
+                f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
+            )
+            continue
         for op in ("update", "delete"):
             out.append(
                 f"CREATE TRIGGER IF NOT EXISTS vl_{table}_no_{op} BEFORE {op.upper()} ON {table} "
                 f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} ({table})'); END"
             )
-    cols = ", ".join(CHECKPOINT_SEALED)
-    out.append(
-        f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_update BEFORE UPDATE OF {cols} ON checkpoints "
-        f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
-    )
-    out.append(
-        f"CREATE TRIGGER IF NOT EXISTS vl_checkpoints_no_delete BEFORE DELETE ON checkpoints "
-        f"BEGIN SELECT RAISE(ABORT, '{MESSAGE} (checkpoints)'); END"
-    )
     return out
 
 
-def _pg_install() -> list[str]:
-    cols = ", ".join(CHECKPOINT_SEALED)
+def _pg_install(tables: Iterable[str]) -> list[str]:
     out = [
         "CREATE OR REPLACE FUNCTION verdictlog_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
         f"BEGIN RAISE EXCEPTION '{MESSAGE} (%)', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege'; END $$"
     ]
-    for table in ("records", "cosignatures"):
+    for table in tables:
+        changes = (
+            f"UPDATE OF {', '.join(CHECKPOINT_SEALED)} OR DELETE"
+            if table == "checkpoints"
+            else "UPDATE OR DELETE"
+        )
         out.append(f"DROP TRIGGER IF EXISTS vl_{table}_append_only ON {table}")
         out.append(
-            f"CREATE TRIGGER vl_{table}_append_only BEFORE UPDATE OR DELETE ON {table} "
+            f"CREATE TRIGGER vl_{table}_append_only BEFORE {changes} ON {table} "
             "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()"
         )
-    out.append("DROP TRIGGER IF EXISTS vl_checkpoints_append_only ON checkpoints")
-    out.append(
-        f"CREATE TRIGGER vl_checkpoints_append_only BEFORE UPDATE OF {cols} OR DELETE ON checkpoints "
-        "FOR EACH ROW EXECUTE FUNCTION verdictlog_append_only()"
-    )
-    for table in ("records", "cosignatures", "checkpoints"):
         out.append(f"DROP TRIGGER IF EXISTS vl_{table}_no_truncate ON {table}")
         out.append(
             f"CREATE TRIGGER vl_{table}_no_truncate BEFORE TRUNCATE ON {table} "
@@ -87,37 +77,44 @@ def _pg_install() -> list[str]:
     return out
 
 
-def install_sql(dialect: str) -> list[str]:
+def install_sql(dialect: str, tables: Iterable[str] = TABLES) -> list[str]:
+    tables = [t for t in TABLES if t in set(tables)]
     if dialect == "sqlite":
-        return _sqlite_install()
+        return _sqlite_install(tables)
     if dialect == "postgresql":
-        return _pg_install()
+        return _pg_install(tables)
     return []
 
 
-def remove_sql(dialect: str) -> list[str]:
+def remove_sql(dialect: str, tables: Iterable[str] = TABLES) -> list[str]:
+    tables = [t for t in TABLES if t in set(tables)]
     if dialect == "sqlite":
-        return [f"DROP TRIGGER IF EXISTS {t}" for t in SQLITE_TRIGGERS]
+        return [f"DROP TRIGGER IF EXISTS vl_{t}_no_{op}" for t in tables for op in ("update", "delete")]
     if dialect == "postgresql":
-        tables = {"records", "cosignatures", "checkpoints"}
         out = [
-            f"DROP TRIGGER IF EXISTS {t} ON {table}"
-            for t in PG_TRIGGERS
-            for table in tables
-            if t.startswith(f"vl_{table}_")
+            f"DROP TRIGGER IF EXISTS vl_{t}_{kind} ON {t}"
+            for t in tables
+            for kind in ("append_only", "no_truncate")
         ]
-        return [*out, "DROP FUNCTION IF EXISTS verdictlog_append_only()"]
+        return (
+            [*out, "DROP FUNCTION IF EXISTS verdictlog_append_only()"] if set(tables) == set(TABLES) else out
+        )
     return []
+
+
+def _existing(conn: Connection) -> set[str]:
+    return set(inspect(conn).get_table_names()) & set(TABLES)
 
 
 def install(conn: Connection) -> None:
-    for stmt in install_sql(conn.dialect.name):
+    """Install the guard on every sealed table that exists (older schemas lack the newer tables)."""
+    for stmt in install_sql(conn.dialect.name, _existing(conn)):
         conn.execute(text(stmt))
 
 
 def remove(conn: Connection) -> None:
     """Drop the guard, as a database owner could. For tests and the insider demos."""
-    for stmt in remove_sql(conn.dialect.name):
+    for stmt in remove_sql(conn.dialect.name, _existing(conn)):
         conn.execute(text(stmt))
 
 
@@ -139,7 +136,7 @@ APP_TABLES_RW = ("orgs", "api_keys", "streams")
 
 def app_grants_sql(role: str, engine: Engine | None = None) -> str:
     """SQL (run as the tables' owner) giving `role` exactly what the server needs, and no way to
-    rewrite history: INSERT and SELECT on records and cosignatures, plus UPDATE of witness_status only
+    rewrite history: INSERT and SELECT on the sealed tables, plus UPDATE of witness_status only
     on checkpoints. Run the server as `role` with VL_AUTO_MIGRATE=false; run migrations as the owner."""
     if not role.replace("_", "").isalnum():
         raise ValueError("role: letters, digits and underscores only")
@@ -149,7 +146,7 @@ def app_grants_sql(role: str, engine: Engine | None = None) -> str:
         f"-- CREATE ROLE {role} LOGIN PASSWORD '...';   -- if it doesn't exist yet",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role};",
         f"GRANT USAGE ON SCHEMA public TO {role};",
-        f"GRANT SELECT, INSERT ON records, checkpoints, cosignatures TO {role};",
+        f"GRANT SELECT, INSERT ON records, merkle_nodes, checkpoints, cosignatures, timestamps TO {role};",
         f"GRANT UPDATE (witness_status) ON checkpoints TO {role};",
         f"GRANT SELECT, INSERT, UPDATE ON {', '.join(APP_TABLES_RW)} TO {role};",
         f"GRANT SELECT, INSERT, UPDATE, DELETE ON rate_counters TO {role};",

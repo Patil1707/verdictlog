@@ -276,3 +276,15 @@ def test_contradictions_are_kept_as_evidence_whatever_old_size_is_claimed(tmp_pa
     older = cp(3, "d" * 64, "2026-12-11T09:00:00.000000Z")  # just an old checkpoint: refused, not evidence
     assert wc.post("/v1/add-checkpoint", json={"checkpoint": older, "old_size": 5}).status_code == 409
     assert len(wc.get("/v1/evidence").json()["evidence"]) == 2
+
+
+def test_a_witness_reads_the_logs_it_trusts_from_a_file(tmp_path):
+    from verdictlog.cli import _read_trust_file
+
+    good = tmp_path / "trusted.txt"
+    good.write_text("# logs we watch\n\n" + "AB" * 32 + "   # acme, added 2026-12-19\n" + "cd" * 32 + "\n")
+    assert _read_trust_file(str(good)) == ["ab" * 32, "cd" * 32]
+    bad = tmp_path / "bad.txt"
+    bad.write_text("ab" * 32 + "\nnot-a-key\n")
+    with pytest.raises(SystemExit, match=r"bad\.txt:2: not an Ed25519 public key"):
+        _read_trust_file(str(bad))

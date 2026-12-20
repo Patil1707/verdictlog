@@ -86,7 +86,7 @@ def test_each_key_change_is_signed_by_the_old_and_the_new_key(tmp_path):
 def test_a_key_that_signs_two_successors_is_treated_as_compromised(tmp_path):
     ring = KeyRing(tmp_path / "k")
     first = {ring.active.key_id: ring.active.public_hex}
-    old = ring.active.private
+    old = ring.active.signer
     ring.rotate()
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

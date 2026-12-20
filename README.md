@@ -330,6 +330,10 @@ Settings come from environment variables:
 |---|---|---|
 | `VL_DATABASE_URL` | `sqlite:///./data/verdictlog.db` | SQLite or Postgres (`pip install -e ".[postgres]"`) |
 | `VL_KEYS_DIR` | `./data/verdictlog_keys` | Ed25519 signing keys (rotate with `verdictlog rotate-signing-key`) |
+| `VL_SIGNING_KEYS` | (none) | Signing keys held in a KMS instead, oldest first, e.g. `awskms:///alias/verdictlog` (`pip install "verdictlog[aws]"`). The private key never leaves the KMS; moving from file keys is a signed key change |
+| `VL_ORG_SIGNING_KEYS` | (none) | Per-customer keys held in the customer's own KMS, as JSON: `{"acme": ["awskms:///arn:aws:kms:..."]}`. Or give an org a file key with `verdictlog create-org-key acme` |
+| `VL_TIMESTAMP_URLS` | (none) | RFC 3161 timestamp authorities that timestamp every checkpoint, e.g. `https://freetsa.org/tsr` (`pip install "verdictlog[timestamps]"`) |
+| `VL_TIMESTAMP_ROOTS` | (none) | PEM file of those authorities' root certificates; if set, each token's signature and certificate chain is checked before it is kept |
 | `VL_LOG_ORIGIN` | `localhost` | This deployment's public name, included in every checkpoint |
 | `VL_CHECKPOINT_INTERVAL_SECONDS` | `60` | How often to sign a checkpoint and retry witnesses when idle (`0` turns the background checkpointer off) |
 | `VL_CHECKPOINT_DELAY_SECONDS` | `2` | After new records arrive, checkpoint them and ask the witnesses within this many seconds |
@@ -361,6 +365,22 @@ The witness:
 - cosigns a checkpoint only with a consistency proof that the log only grew
 - refuses rollbacks and forks, and keeps them as evidence at `GET /v1/evidence`
 - trusts a new ledger key only through the ledger's signed key changes, and publishes the ledger keys it trusts at `GET /v1/keys`, so verifiers can confirm a ledger's keys with a second party
+
+To run one for other people, with HTTPS and backups, see [docs/WITNESS.md](docs/WITNESS.md) and [`deploy/witness/`](deploy/witness/).
+
+### Certified timestamps
+
+Set `VL_TIMESTAMP_URLS` and each checkpoint is also sent to RFC 3161 timestamp authorities, which sign its hash with their own clock. Records in a timestamped checkpoint can't be backdated past that time, even by whoever runs the log. Verify the tokens independently:
+
+```bash
+verdictlog verify ... --tsa-roots tsa-roots.pem --min-timestamps 1
+```
+
+Tested against FreeTSA, DigiCert and Sectigo.
+
+### Per-customer signing keys
+
+`verdictlog create-org-key acme` (or `VL_ORG_SIGNING_KEYS` for a key in the customer's own KMS) gives an org its own signing key: its records are signed with it, while checkpoints stay signed by the log. The customer pins their key (`verdictlog org-keys acme --out acme-keys.json`, or straight from their KMS) and verifies with `--org-keys acme-keys.json`; from the first record their key signed, a record signed with any other key, including the operator's, fails.
 
 ## Compliance profiles
 
@@ -457,7 +477,7 @@ bytes. The goal is that **no single party can change history, or lie, without le
 | A system claims a longer review than took place | Send events as they happen: the ledger times the review on its own clock (first evidence view to review) and flags claims more than a minute longer (`review_time_unsupported`) |
 | The ledger serves a fake key to vouch for forged records | Keys pinned earlier, or confirmed by the witness; new keys only through signed key changes |
 | A compromised server serves a verify page that lies | Use the standalone verify page or the CLI, whose code doesn't come from the ledger |
-| A system leaves a case out entirely | Not detectable from the log alone; compare counts with the claims system and published prior-auth metrics (on the roadmap) |
+| A system leaves a case out entirely | Not detectable from the log alone; compare the case list from the system of record with the ledger: [`verdictlog completeness`](#completeness-catch-omitted-cases) |
 
 For production, run the witness at a different organisation, run the server as a database role that can
 only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-check.
@@ -470,9 +490,9 @@ only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-
 - Verifiers trust keys you pinned or that the witness confirms, and follow key changes only through statements signed by the old and the new key. The browser checks fail closed (an unknown key or bad signature is a failure, not "can't check"). The console's Verify tab is a staff convenience; audits use the standalone verify page or the CLI, whose code doesn't come from the ledger.
 - Error responses never repeat what was sent, so a refused record can't copy personal data into the sender's logs.
 - The witness keeps evidence only of what the log's own signatures prove, so nobody can plant false fork or rollback alarms.
-- Sealed history is append-only in the database itself: triggers refuse UPDATE, DELETE and TRUNCATE of records, cosignatures and checkpoints, and `verdictlog db app-grants` prints a least-privilege role for the server that can't remove them.
+- Sealed history is append-only in the database itself: triggers refuse UPDATE, DELETE and TRUNCATE of records, stored Merkle nodes, cosignatures, timestamps and checkpoints, and `verdictlog db app-grants` prints a least-privilege role for the server that can't remove them.
 - The server re-verifies every stream on a schedule and raises an alarm (log and signed webhook) if one fails, including a log rewritten and re-signed since its last check.
-- Signing keys are written owner-only (0600, in a 0700 folder).
+- Signing keys are written owner-only (0600, in a 0700 folder), or held in AWS KMS (FIPS 140-3 validated HSMs) so nobody can copy them. A KMS signature is checked against the key's public key before it is used.
 - Requests over `VL_MAX_BODY_BYTES` are refused before being read.
 - The console is served with a strict Content-Security-Policy and can't be framed.
 - Run the server behind HTTPS (a reverse proxy or your hosting provider): it doesn't terminate TLS itself.
@@ -485,8 +505,10 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Wha
 |---|---|
 | Record format | Canonical JSON with no floats or integers beyond 2^53 (a strict subset of RFC 8785) |
 | Per-record integrity | SHA-256 hash chain plus an Ed25519 signature per record, with key IDs and rotation |
-| Log | RFC 6962 / 9162 Merkle tree with signed checkpoints, inclusion proofs and consistency proofs (the Certificate Transparency design) |
+| Log | RFC 6962 / 9162 Merkle tree with signed checkpoints, inclusion proofs and consistency proofs (the Certificate Transparency design); stored subtree hashes keep roots and proofs at O(log n) reads |
 | Witnessing | Cosigning witnesses in the transparency-log model (as in Sigsum and C2SP tlog-witness) |
+| Timestamps | RFC 3161 time-stamp tokens on checkpoints, from any timestamp authority |
+| Key custody | Files, or AWS KMS Ed25519 keys named by URI (`awskms:///...`, the form Sigstore uses); per-customer keys |
 | Reviewer signatures | W3C WebAuthn passkeys (ES256, EdDSA) bound to the exact decision, or Ed25519 |
 | Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side, with a separate HKDF-derived key per purpose |
 | Schema changes | Alembic migrations, checked against the models in CI on SQLite and Postgres |
@@ -509,7 +531,7 @@ Interactive docs are at `/docs` on a running server. Main endpoints:
 | GET | `/v1/streams/{name}/proofs/consistency?old=&new=` | `records:read` |
 | GET | `/v1/streams/{name}/report` | `records:read` |
 | GET | `/v1/integrity` (and POST `/v1/integrity/check` to run it now) | `records:read` |
-| GET | `/v1/keys`, `/healthz` (includes the self-check verdict) | public |
+| GET | `/v1/keys`, `/healthz` (includes the self-check verdict) | public; with an API key, `/v1/keys` also lists that org's own keys |
 
 ## Case evidence packs
 
@@ -541,7 +563,7 @@ Exit code `1` if any expected subject is missing.
 
 ## Open source vs commercial
 
-Verdictlog is one product with an open core. This repository is its proof layer: the ledger, the verifiers, the witness and the adapters, open so that anyone can check the records without trusting whoever runs them. The commercial product builds on it: a prior-authorization review desk where AI prepares each case and a licensed clinician decides, with maintained state rule packs, a hosted ledger and managed witnesses, priced per completed case. See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md) for what stays open.
+Verdictlog is one product with an open core. This repository is its proof layer: the ledger, the verifiers, the witness and the adapters, open so that anyone can check the records without trusting whoever runs them. A commercial product is in development on top of it: a prior-authorization review desk where AI prepares each case and a licensed clinician decides, with maintained state rule packs, a hosted ledger and managed witnesses. It is not available yet. See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md) for what stays open.
 
 ## CI verification
 
@@ -565,6 +587,7 @@ Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/
 | [`examples/rulepacks/lending/`](examples/rulepacks/lending/) | Community profile `us.lending.adverse_action.v1` |
 | [`examples/rulepacks/hiring/`](examples/rulepacks/hiring/) | Community profile `us.hiring.screening.v1` |
 | [`deploy/helm/verdictlog/`](deploy/helm/verdictlog/) | Helm chart (ledger + witness + Postgres) |
+| [`deploy/witness/`](deploy/witness/) | A public witness with HTTPS (Docker Compose + Caddy), see [docs/WITNESS.md](docs/WITNESS.md) |
 | [`verdictlog/integrations/openai.py`](verdictlog/integrations/openai.py) | OpenAI Chat Completions wrapper |
 | [`verdictlog/integrations/openai_agents.py`](verdictlog/integrations/openai_agents.py) | OpenAI Agents SDK RunHooks |
 | [`verdictlog/integrations/crewai.py`](verdictlog/integrations/crewai.py) | CrewAI step/task callbacks |
@@ -580,16 +603,14 @@ verdictlog profiles
 
 ## Roadmap
 
-Version 0.1, early. The cryptography and proofs are tested against an independent verifier, in Python and in the browser.
+Version 0.2, early. The cryptography and proofs are tested against an independent verifier, in Python and in the browser.
 
 Coming next:
 
-- Certified timestamps as a second kind of outside witness (RFC 3161)
-- Signing keys held in secure cloud hardware (KMS/HSM)
-- Faster proofs for very large logs (stored Merkle nodes)
-- Per-customer signing keys
+- Releases on PyPI (`pip install verdictlog`) and npm (`@verdictlog/client`); the release pipeline is ready
+- A public witness run by an independent organisation
+- More key stores: Google Cloud KMS, Azure Key Vault and PKCS#11 HSMs (they plug into `verdictlog.kms`)
 - A completeness report: compare case counts with claims systems and the prior-auth metrics payers publish
-- npm publish for `@verdictlog/client`
 
 Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres, plus the Docker image.
 

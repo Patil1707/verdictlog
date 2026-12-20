@@ -7,9 +7,10 @@ Independent cryptographic verification still uses the Python CLI (`verdictlog ve
 ## Install
 
 ```bash
-# from the repo (until published to npm)
-cd clients/typescript && npm install && npm run build
+npm install @verdictlog/client
 ```
+
+Or from the repo: `cd clients/typescript && npm ci && npm test`.
 
 ## Usage
 
@@ -35,6 +36,12 @@ await vl.log("prior-auth", {
 const report = await vl.report("prior-auth");
 ```
 
+Fingerprints match the Python client's byte for byte (tested against vectors it produced), so
+records written from Node and from Python can be matched. Fingerprint whole numbers, strings,
+lists and objects; fractions are refused by neither client but print differently in each language.
+
 ## Status
 
-Early 0.1 mirror of the Python client (`log`, `records`, `checkpoint`, `report`, `Fingerprinter`). PRs welcome for receipts files and case export.
+Early mirror of the Python client (`log`, `records`, `checkpoint`, `report`, `publicKeys`,
+`Fingerprinter`). Client errors (4xx) fail at once; 409, 429, 5xx and network errors are retried
+with backoff. PRs welcome for receipts files and case export.

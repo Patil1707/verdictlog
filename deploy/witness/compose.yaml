@@ -1,0 +1,41 @@
+# A public Verdictlog witness behind Caddy (automatic HTTPS from Let's Encrypt).
+# See docs/WITNESS.md. On a server with ports 80 and 443 open and a DNS name pointing at it:
+#
+#   cp witness.env.example witness.env   # then fill it in
+#   docker compose up -d
+#
+services:
+  witness:
+    image: ghcr.io/patil1707/verdictlog:${VERDICTLOG_VERSION:-latest}
+    build: ../..
+    command: ["witness", "--host", "0.0.0.0", "--port", "8040",
+              "--database-url", "sqlite:////data/witness.db", "--keys-dir", "/data/keys",
+              "--trust-file", "/config/trusted-logs.txt"]
+    env_file: witness.env
+    volumes:
+      - witness-data:/data
+      - ./trusted-logs.txt:/config/trusted-logs.txt:ro
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/v1/keys', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      WITNESS_DOMAIN: ${WITNESS_DOMAIN:?set WITNESS_DOMAIN, e.g. witness.example.org}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [witness]
+    restart: unless-stopped
+
+volumes:
+  witness-data:
+  caddy-data:

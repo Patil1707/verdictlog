@@ -1,6 +1,6 @@
 # Verdictlog specification, v1
 
-Status: draft 1 (0.1.0). The key words MUST, SHOULD and MAY are used as in RFC 2119.
+Status: draft 2 (0.2.0). The key words MUST, SHOULD and MAY are used as in RFC 2119.
 
 ## 1. Events: `verdictlog.event/v1`
 
@@ -103,6 +103,23 @@ the receipt is evidence of it, signed by the ledger itself.
 ```
 
 `key_id` MUST be the first 16 hex characters of SHA-256 over the raw public key. A party that trusts some keys (pinned, or configured at a witness) accepts a new key only through a chain of statements from a trusted key, each verifying under both the previous and the new key. If one key signed statements for two different successors, it MUST be treated as compromised and neither successor accepted. A served key whose ID matches a pinned key but whose public key differs MUST be treated as a swapped key: a failure.
+
+Where a key is held (a file, a KMS, an HSM) doesn't change anything here: signatures are plain Ed25519 (RFC 8032) either way.
+
+### 3.2 Per-customer keys
+
+An org MAY have its own signing keys. They sign that org's entries (§2); checkpoints are always signed by a log key. Called with an API key, `GET /v1/keys` adds the caller's org keys to `keys`, each with `"org": "<slug>"`, and the org's key changes as `org_rotations` (same format as §3.1, a chain of its own). Without an API key it lists only log keys. A verifier given an org's pinned keys MUST accept org keys only through `org_rotations` from those pins, MUST NOT accept a checkpoint signed by an org key, and from the first entry an org key signed, MUST fail any later entry of that org signed by another key. An entry signed by one org's key MUST NOT verify as another org's.
+
+### 3.3 Timestamps
+
+A checkpoint MAY carry RFC 3161 time-stamp tokens from timestamp authorities (TSAs), served with it as
+
+```json
+"timestamps": [{"tsa_url": "https://tsa.example/tsr", "gen_time": "2026-12-19T10:00:00Z",
+                "token": "<base64 of the DER TimeStampResp, exactly as the TSA sent it>"}]
+```
+
+The token's message imprint MUST be SHA-256 over the canonical checkpoint body (the digest the log signs), its status `granted`. The log SHOULD send a nonce and request the TSA's certificate, check the reply's imprint and nonce, and keep only tokens that pass. A verifier counts a token only if its signature and certificate chain verify to a TSA root it trusts and the imprint matches; `gen_time` is then independent evidence that the checkpoint, and every entry it covers, existed by that time. Some TSAs encode the token's certificate set out of DER order; it is not covered by the TSA's signature, so verifiers MAY sort it before parsing, and MUST NOT change the stored token.
 
 ## 4. Proofs
 

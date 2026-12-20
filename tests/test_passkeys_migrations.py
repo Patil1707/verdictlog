@@ -277,9 +277,14 @@ def test_migrations_produce_exactly_the_models(tmp_path, target):
     assert ensure_schema(engine, target) == "current"
 
 
+def _v01_tables():
+    """The tables 0.1 had (later migrations added the rest)."""
+    return [t for name, t in Base.metadata.tables.items() if name not in ("merkle_nodes", "timestamps")]
+
+
 def test_legacy_database_is_adopted_or_refused(tmp_path):
     engine = make_engine(db_url(tmp_path, "legacy"))
-    Base.metadata.create_all(engine)  # how 0.1 created its tables
+    Base.metadata.create_all(engine, tables=_v01_tables())  # how 0.1 created its tables
     assert current(engine, LEDGER) is None
     with pytest.raises(SchemaOutOfDate):
         ensure_schema(engine, LEDGER, auto_upgrade=False)
@@ -290,7 +295,7 @@ def test_legacy_database_is_adopted_or_refused(tmp_path):
 
 def test_server_refuses_to_start_on_old_schema_without_auto_migrate(tmp_path):
     url = db_url(tmp_path, "old")
-    Base.metadata.create_all(make_engine(url))
+    Base.metadata.create_all(make_engine(url), tables=_v01_tables())
     with pytest.raises(SchemaOutOfDate):
         create_app(
             Settings(

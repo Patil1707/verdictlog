@@ -227,10 +227,14 @@ def test_migration_installs_the_guard(tmp_path):
 
 def test_app_grants_never_allow_rewriting_records():
     sql = guard.app_grants_sql("verdictlog_app")
-    assert "GRANT SELECT, INSERT ON records, checkpoints, cosignatures TO verdictlog_app;" in sql
+    assert (
+        "GRANT SELECT, INSERT ON records, merkle_nodes, checkpoints, cosignatures, timestamps TO verdictlog_app;"
+        in sql
+    )
     assert "GRANT UPDATE (witness_status) ON checkpoints TO verdictlog_app;" in sql
     lines = [ln for ln in sql.splitlines() if not ln.startswith("--")]
-    assert not any("records" in ln and ("UPDATE" in ln or "DELETE" in ln) for ln in lines)
+    for table in ("records", "merkle_nodes", "timestamps"):
+        assert not any(table in ln and ("UPDATE" in ln or "DELETE" in ln) for ln in lines)
     with pytest.raises(ValueError):
         guard.app_grants_sql("x; DROP TABLE records")
 
@@ -332,6 +336,7 @@ def rewrite_and_resign(S, keys_dir, drop_subject=None, edit=None):
         s.add_all(rows)
         st.head_seq, st.head_hash = len(rows), prev
         s.flush()
+        service.rebuild_merkle_nodes(s, st)  # the smart insider rebuilds the derived tree too
         org = s.get(service.Org, st.org_id)
         service.create_checkpoint(s, keys, org, st, "localhost")
         guard.install(s.connection())

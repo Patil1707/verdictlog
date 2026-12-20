@@ -1,6 +1,6 @@
 {
   "name": "@verdictlog/client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript client for Verdictlog — log AI decisions and fetch evidence packs",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,12 +15,15 @@
     "dist",
     "README.md"
   ],
+  "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepublishOnly": "npm run build"
+    "test": "npm run build && node --test test/",
+    "prepublishOnly": "npm test"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "engines": {
     "node": ">=18"
@@ -32,10 +35,15 @@
     "merkle",
     "compliance"
   ],
+  "author": "Piyush Patil",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/Patil1707/verdictlog/tree/main/clients/typescript#readme",
+  "bugs": {
+    "url": "https://github.com/Patil1707/verdictlog/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Patil1707/verdictlog.git",
+    "url": "git+https://github.com/Patil1707/verdictlog.git",
     "directory": "clients/typescript"
   },
   "devDependencies": {

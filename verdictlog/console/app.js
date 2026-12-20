@@ -77,7 +77,7 @@ async function ledgerKeys() {
   const pinned = pinnedKeys();
   if (Object.keys(pinned).length) {
     const swapped = Object.keys(pinned).filter((k) => k in served && served[k] !== pinned[k]);
-    const { keys, problems } = await followRotations(pinned, doc.rotations || []);
+    const { keys, problems } = await followRotations(pinned, [...(doc.rotations || []), ...(doc.org_rotations || [])]);
     const added = Object.keys(keys).filter((k) => !(k in pinned));
     if (added.length && !swapped.length && !problems.length) localStorage.setItem(PIN_STORE, JSON.stringify(keys));
     const unvouched = Object.keys(served).filter((k) => !(k in keys));

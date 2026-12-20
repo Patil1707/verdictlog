@@ -297,6 +297,62 @@ def check_cosignature(cp: dict, cos: dict, witness_keys: dict[str, str]) -> bool
     )
 
 
+def _der_sorted_certs(reply: bytes) -> bytes:
+    """The token with its certificate SET in DER order (some TSAs send it unsorted; it isn't signed)."""
+
+    def tlv(off):
+        n = reply[off + 1]
+        if n < 0x80:
+            return off + 2, off + 2 + n
+        k = n & 0x7F
+        start = off + 2 + k
+        return start, start + int.from_bytes(reply[off + 2 : start], "big")
+
+    def kids(a, b):
+        out = []
+        while a < b:
+            _s, e = tlv(a)
+            out.append((reply[a], a, e))
+            a = e
+        return out
+
+    tok = kids(*tlv(0))[1]
+    content = kids(*tlv(tok[1]))[1]
+    sd = kids(*tlv(content[1]))[0]
+    for tag, s, _ in kids(*tlv(sd[1])):
+        if tag == 0xA0:
+            a, b = tlv(s)
+            return reply[:a] + b"".join(sorted(reply[x:y] for _, x, y in kids(a, b))) + reply[b:]
+    return reply
+
+
+def check_timestamps(cp: dict, roots_pem: bytes) -> list[tuple[str, str, str | None]]:
+    """[(tsa_url, gen_time, problem or None)] for each RFC 3161 timestamp on the checkpoint: the TSA's
+    signature and chain must verify to `roots_pem` and the token must be over this checkpoint's hash."""
+    import rfc3161_client as R
+    from cryptography import x509
+
+    certs = x509.load_pem_x509_certificates(roots_pem)
+    message = canonical(cp["body"])
+    out: list[tuple[str, str, str | None]] = []
+    for t in cp.get("timestamps") or []:
+        url = str(t.get("tsa_url", "?"))
+        try:
+            raw = base64.b64decode(t["token"], validate=True)
+            try:
+                resp = R.decode_timestamp_response(raw)
+            except ValueError:
+                resp = R.decode_timestamp_response(_der_sorted_certs(raw))
+            b = R.VerifierBuilder()
+            for c in certs:
+                b = b.add_root_certificate(c) if c.issuer == c.subject else b.add_intermediate_certificate(c)
+            b.build().verify_message(resp, message)
+            out.append((url, resp.tst_info.gen_time.strftime("%Y-%m-%dT%H:%M:%SZ"), None))
+        except Exception as e:  # noqa: BLE001 - any failure means this token doesn't count
+            out.append((url, str(t.get("gen_time", "?")), f"{type(e).__name__}: {e}"[:200]))
+    return out
+
+
 def count_cosignatures(cp: dict, witness_keys: dict[str, str]) -> int:
     """Distinct pinned witnesses that validly cosigned this checkpoint."""
     return len({c["key_id"] for c in cp.get("cosignatures", []) if check_cosignature(cp, c, witness_keys)})
@@ -395,11 +451,62 @@ def follow_rotations(trusted: dict[str, str], statements) -> tuple[dict[str, str
     return keys, problems
 
 
-def load_keys(client, base: str, keys_path: str | None, witness_urls=()) -> tuple[dict, dict, bool]:
-    """The ledger keys to verify with, printing how they were chosen.
-    Returns (keys, {witness_url: log keys it trusts}, ok)."""
-    doc = _fetch(client, f"{base}/v1/keys")
+def _org_key_ids(doc: dict) -> set[str]:
+    return {
+        k["key_id"]
+        for k in doc.get("keys", [])
+        if isinstance(doc, dict)
+        if isinstance(k, dict) and k.get("org") and isinstance(k.get("key_id"), str)
+    }
+
+
+def load_org_keys(client, base: str, path: str, headers: dict) -> tuple[dict[str, str], bool]:
+    """An org's own signing keys (per-customer keys), from a pin file, extended only through the
+    org's own signed key changes."""
+    doc = _fetch(client, f"{base}/v1/keys", headers=headers)
     served = _valid_keys(doc)
+    pinned = _read_json(path)
+    for kid, pub in pinned.items():
+        if kid in served and served[kid] != pub:
+            print(f"FAILED: the server's key {kid} is not the org key you pinned (key swapped?)")
+            return pinned, False
+    keys, problems = follow_rotations(pinned, doc.get("org_rotations", []))
+    for msg in problems:
+        print(f"FAILED: {msg}")
+    extra = len(keys) - len(pinned)
+    print(
+        f"OK: using {len(pinned)} pinned org key(s)"
+        + (f", plus {extra} accepted through the org's signed key changes" if extra else "")
+    )
+    return keys, not problems
+
+
+def check_org_signed(records: list[dict], org_keys: dict[str, str]) -> tuple[bool, str]:
+    """With per-customer keys: from the first record the org's own key signed, every record must be
+    signed by the org's keys, so nobody else (not even the log operator) can add to its history."""
+    first = next((i for i, r in enumerate(records, 1) if r["key_id"] in org_keys), None)
+    if first is None:
+        return False, "no record is signed with the org's own keys"
+    for i, r in enumerate(records[first - 1 :], start=first):
+        if r["key_id"] not in org_keys:
+            return (
+                False,
+                f"record {i} is signed with key {r['key_id']}, not the org's own (it signed from record {first})",
+            )
+    before = f"; the {first - 1} earlier record(s) predate the org's own key" if first > 1 else ""
+    return True, f"records {first}-{len(records)} are signed with the org's own keys{before}"
+
+
+def load_keys(
+    client, base: str, keys_path: str | None, witness_urls=(), headers: dict | None = None
+) -> tuple[dict, dict, bool]:
+    """The ledger keys to verify with, printing how they were chosen.
+    Returns (keys, {witness_url: log keys it trusts}, ok). Org keys the server serves (per-customer
+    keys) are included only when nothing is pinned; otherwise pin them with --org-keys."""
+    doc = _fetch(client, f"{base}/v1/keys", headers=headers or {})
+    org_ids = _org_key_ids(doc)
+    served_all = _valid_keys(doc)
+    served = {k: v for k, v in served_all.items() if k not in org_ids}
     trust = {}
     for url in witness_urls:
         wdoc = _fetch(client, f"{url.rstrip('/')}/v1/keys")
@@ -428,7 +535,9 @@ def load_keys(client, base: str, keys_path: str | None, witness_urls=()) -> tupl
         )
     else:
         print("warning: using keys fetched from the server; pin them with --keys for a stronger check")
-        keys = served
+        keys = served_all
+    if org_ids and (keys_path or any(t for t in trust.values())):
+        print("note: this org signs its records with its own key(s); pin them with --org-keys")
     unvouched = sorted(k for k in served if k not in keys)
     if unvouched:
         print(
@@ -600,6 +709,7 @@ def main_receipts(argv=None) -> int:
     p.add_argument(
         "--keys", help="JSON file of pinned ledger public keys ({key_id: hex}); default: fetch /v1/keys"
     )
+    p.add_argument("--org-keys", help="JSON file of the org's own pinned signing keys (per-customer keys)")
     a = p.parse_args(argv)
     try:
         receipts = []
@@ -616,9 +726,14 @@ def main_receipts(argv=None) -> int:
         return 1
     client, h = httpx.Client(timeout=60), {"Authorization": f"Bearer {a.api_key}"}
     try:
-        keys, _, keys_ok = load_keys(client, a.base, a.keys)
+        keys, _, keys_ok = load_keys(client, a.base, a.keys, headers=h)
         if not keys_ok:
             return 1
+        if a.org_keys:
+            org_keys, org_ok = load_org_keys(client, a.base, a.org_keys, h)
+            if not org_ok:
+                return 1
+            keys = {**keys, **org_keys}
         served: dict[tuple[str, str], list[dict]] = {}
         for rec in receipts:
             entry = rec.get("entry", {}) if isinstance(rec, dict) else {}
@@ -682,13 +797,35 @@ def _main(argv=None) -> int:
         default=[],
         help="witness URL; fail if the log is shorter than, or differs from, what it cosigned",
     )
+    p.add_argument(
+        "--org-keys",
+        help="JSON file of the org's own pinned signing keys (per-customer keys); its records must use them",
+    )
+    p.add_argument(
+        "--tsa-roots",
+        help="PEM file of timestamp authority root certificates; check the checkpoint's RFC 3161 timestamps",
+    )
+    p.add_argument(
+        "--min-timestamps",
+        type=int,
+        default=0,
+        help="fail unless the latest checkpoint has at least this many valid timestamps (needs --tsa-roots)",
+    )
     p.add_argument("--allow-empty", action="store_true", help="accept a stream with no records")
     a = p.parse_args(argv)
+    if a.min_timestamps and not a.tsa_roots:
+        p.error("--min-timestamps needs --tsa-roots")
     h = {"Authorization": f"Bearer {a.api_key}"}
     client = httpx.Client(timeout=60)
-    keys, witness_trust, keys_ok = load_keys(client, a.base, a.keys, a.witness)
+    keys, witness_trust, keys_ok = load_keys(client, a.base, a.keys, a.witness, headers=h)
     if not keys_ok:
         return 1
+    org_keys: dict[str, str] = {}
+    if a.org_keys:
+        org_keys, org_ok = load_org_keys(client, a.base, a.org_keys, h)
+        if not org_ok:
+            return 1
+    log_keys = {k: v for k, v in keys.items() if k not in org_keys}
     records, after = [], 0
     while True:
         page = _fetch(client, f"{a.base}/v1/streams/{a.stream}/records", params={"after": after}, headers=h)
@@ -703,11 +840,16 @@ def _main(argv=None) -> int:
         print("FAILED: the stream has no records (use --allow-empty if that is expected)")
         return 1
     org = a.org or (records[0]["entry"].get("org") if records else None)
-    ok, n, err = check_records(records, keys, org, a.stream)
+    ok, n, err = check_records(records, {**keys, **org_keys}, org, a.stream)
     if not ok:
         print(f"FAILED after {n} good records: {err}")
         return 1
     print(f"OK: {n} records of {org}/{a.stream}: hashes, chain and signatures verified")
+    if a.org_keys and records:
+        own_ok, msg = check_org_signed(records, org_keys)
+        print(f"{'OK' if own_ok else 'FAILED'}: {msg}")
+        if not own_ok:
+            return 1
     rok, n_signed, rerr = check_review_signatures(records)
     if not rok:
         print(f"FAILED: {rerr}")
@@ -717,7 +859,10 @@ def _main(argv=None) -> int:
     cp, failed = None, False
     if r.status_code == 200:
         cp = r.json()
-        good = check_checkpoint(cp, keys, org, a.stream) and check_checkpoint_matches(cp, records)
+        # Checkpoints are the log's statements: an org's own key can't sign one.
+        served_org = _org_key_ids(_fetch(client, f"{a.base}/v1/keys", headers=h)) if not a.org_keys else set()
+        cp_keys = {k: v for k, v in log_keys.items() if k not in served_org}
+        good = check_checkpoint(cp, cp_keys, org, a.stream) and check_checkpoint_matches(cp, records)
         print(
             ("OK" if good else "FAILED") + f": checkpoint at size {cp['body'].get('tree_size')} "
             f"root {str(cp['body'].get('root_hash'))[:16]}..."
@@ -747,9 +892,26 @@ def _main(argv=None) -> int:
         # Keep going: comparing with what each witness saw says *why* a seal lacks cosignatures.
         if n_cos < a.min_cosignatures:
             failed = True
+        stamps = cp.get("timestamps") or []
+        if a.tsa_roots:
+            with open(a.tsa_roots, "rb") as f:
+                results = check_timestamps(cp, f.read())
+            for url, when, problem in results:
+                if problem:
+                    print(f"FAILED: timestamp from {url} doesn't verify: {problem}")
+                else:
+                    print(
+                        f"OK: timestamped by {url} at {when} (RFC 3161; signature and certificate chain verified)"
+                    )
+            n_ts = sum(p is None for _, _, p in results)
+            if n_ts < a.min_timestamps or any(p for _, _, p in results):
+                print(f"FAILED: {n_ts} valid timestamp(s) (required {a.min_timestamps})")
+                failed = True
+        elif stamps:
+            print(f"note: {len(stamps)} RFC 3161 timestamp(s) attached; pass --tsa-roots to check them")
     elif r.status_code == 404:
         print("note: no checkpoint yet")
-        if a.min_cosignatures:
+        if a.min_cosignatures or a.min_timestamps:
             return 1
     else:
         raise _Fail(f"checkpoint request answered {r.status_code}: {r.text[:200]}")

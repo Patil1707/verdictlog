@@ -115,14 +115,18 @@ def _now() -> datetime:
 
 
 def create_witness_app(
-    database_url: str, keys_dir: str, trusted_log_keys: list[str], auto_migrate: bool = True
+    database_url: str,
+    keys_dir: str,
+    trusted_log_keys: list[str],
+    auto_migrate: bool = True,
+    signing_keys: tuple = (),
 ) -> FastAPI:
     from .migrate import WITNESS, ensure_schema
 
     engine = make_engine(database_url)
     ensure_schema(engine, WITNESS, auto_upgrade=auto_migrate)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
-    keys = KeyRing(keys_dir)
+    keys = KeyRing(keys_dir, signing_keys)
     trusted = {key_id_for(bytes.fromhex(k)): k for k in trusted_log_keys if k}
     with SessionLocal() as s:
         for t in s.scalars(select(TrustedLogKey)):
@@ -329,4 +333,5 @@ def get_app() -> FastAPI:
         os.environ.get("VLW_DATABASE_URL", "sqlite:///./data/witness.db"),
         os.environ.get("VLW_KEYS_DIR", "./data/witness_keys"),
         trusted,
+        signing_keys=tuple(k.strip() for k in os.environ.get("VLW_SIGNING_KEYS", "").split(",") if k.strip()),
     )

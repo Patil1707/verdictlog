@@ -23,7 +23,10 @@ Admin (org and key creation is deliberately not exposed over HTTP):
     verdictlog create-stream acme prior-auth --profile us.prior_auth.v1
     verdictlog revoke-key <prefix>
     verdictlog checkpoint
-    verdictlog rotate-signing-key
+    verdictlog rotate-signing-key [--org acme]
+    verdictlog signing-keys              # every signing key and where it is held (file or KMS)
+    verdictlog create-org-key acme       # give a customer its own signing key
+    verdictlog org-keys acme --out acme-keys.json   # its public keys, for verify --org-keys
     verdictlog db upgrade | current      # database schema (Alembic); see VL_AUTO_MIGRATE
 """
 
@@ -831,31 +834,79 @@ def _fetch_log_keys(url: str, attempts: int = 30) -> list[str]:
     raise SystemExit(f"could not read keys from {url}")
 
 
+def _split_env(name: str) -> tuple:
+    import os
+
+    return tuple(x.strip() for x in os.environ.get(name, "").split(",") if x.strip())
+
+
+def _read_trust_file(path: str) -> list[str]:
+    """Log public keys (hex), one per line; text after # is a comment (e.g. who the log belongs to)."""
+    import re
+
+    keys = []
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            k = line.split("#", 1)[0].strip().lower()
+            if not k:
+                continue
+            if not re.fullmatch(r"[0-9a-f]{64}", k):
+                raise SystemExit(f"{path}:{n}: not an Ed25519 public key (64 hex characters)")
+            keys.append(k)
+    return keys
+
+
 def cmd_witness(args) -> int:
     import uvicorn
 
     from .witness import create_witness_app
 
     trusted = list(args.trust or [])
+    if args.trust_file:
+        trusted += _read_trust_file(args.trust_file)
     if args.trust_url:
         trusted += _fetch_log_keys(args.trust_url)
     if not trusted:
-        raise SystemExit("give --trust <public key hex> or --trust-url <ledger URL>")
-    app = create_witness_app(args.database_url, args.keys_dir, trusted)
+        raise SystemExit("give --trust <public key hex>, --trust-file <file> or --trust-url <ledger URL>")
+    app = create_witness_app(
+        args.database_url, args.keys_dir, trusted, signing_keys=_split_env("VLW_SIGNING_KEYS")
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 
 def cmd_admin(args) -> int:
+    import json
+
     from sqlalchemy import select
 
     from . import service
     from .config import Settings
-    from .keys import KeyRing
+    from .keys import KeyStore
     from .models import Org, Stream
 
     settings = Settings.from_env()
-    keys = KeyRing(settings.keys_dir)
+    store = KeyStore(settings.keys_dir, settings.signing_keys, dict(settings.org_signing_keys))
+    keys = store.log
+    if args.cmd == "signing-keys":
+        rings = [("log", keys)] + [(f"org {o}", store.for_org(o)) for o in store.org_slugs()]
+        for owner, ring in rings:
+            for k in ring.describe():
+                print(f"{k['key_id']}  {'active ' if k['active'] else 'retired'}  {owner:<12} {k['source']}")
+        return 0
+    if args.cmd == "org-keys":
+        own = store.org_ring(args.org)
+        if not own:
+            sys.exit(f"org '{args.org}' has no signing keys of its own (create them with create-org-key)")
+        pins = {k["key_id"]: k["public_key"] for k in own.public_keys()}
+        text = json.dumps(pins, indent=2) + "\n"
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text)
+            print(f"wrote {len(pins)} key(s) of org {args.org} to {args.out}; give it to the customer to pin")
+        else:
+            print(text, end="")
+        return 0
     with _session(settings) as s:
 
         def org_by_slug(slug):
@@ -885,8 +936,26 @@ def cmd_admin(args) -> int:
             for st in s.scalars(select(Stream)).all():
                 cp = service.create_checkpoint(s, keys, s.get(Org, st.org_id), st, settings.log_origin)
                 print(f"{st.name}: " + (f"checkpoint at size {cp.tree_size}" if cp else "nothing new"))
+        elif args.cmd == "create-org-key":
+            org_by_slug(args.org)
+            try:
+                ring = store.create_org_ring(args.org)
+            except ValueError as e:
+                sys.exit(str(e))
+            print(
+                f"org {args.org} now has its own signing key {ring.active.key_id}; restart servers to use it. "
+                f"Give the customer `verdictlog org-keys {args.org}` to pin."
+            )
         elif args.cmd == "rotate-signing-key":
-            print(f"new active signing key {keys.rotate()}; restart servers to pick it up")
+            ring = keys
+            if args.org:
+                ring = store.org_ring(args.org) or sys.exit(
+                    f"org '{args.org}' has no signing keys of its own"
+                )
+            try:
+                print(f"new active signing key {ring.rotate()}; restart servers to pick it up")
+            except ValueError as e:
+                sys.exit(str(e))
     return 0
 
 
@@ -922,6 +991,7 @@ def main(argv=None) -> int:
     a.add_argument("--port", type=int, default=8030)
     a = sub.add_parser("witness", help="run an outside witness")
     a.add_argument("--trust", nargs="+", help="log public key(s), hex")
+    a.add_argument("--trust-file", help="file of log public keys (hex), one per line, # comments")
     a.add_argument(
         "--trust-url", help="read the log's keys from this ledger URL on start (local trials only)"
     )
@@ -1048,7 +1118,16 @@ def main(argv=None) -> int:
     a.add_argument("--profile", default="generic.v1")
     sub.add_parser("checkpoint")
     sub.add_parser("profiles", help="list compliance profiles, including installed rule packs")
-    sub.add_parser("rotate-signing-key")
+    a = sub.add_parser("rotate-signing-key")
+    a.add_argument("--org", help="rotate this org's own key instead of the log's")
+    sub.add_parser("signing-keys", help="list signing keys and where each is held (file or KMS)")
+    a = sub.add_parser("create-org-key", help="give an org (customer) its own signing key")
+    a.add_argument("org")
+    a = sub.add_parser(
+        "org-keys", help="an org's own public keys as a pin file for verdictlog verify --org-keys"
+    )
+    a.add_argument("org")
+    a.add_argument("--out")
     args = p.parse_args(argv)
     if args.cmd == "demo":
         return cmd_demo(args)

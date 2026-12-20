@@ -1,0 +1,6 @@
+# Logs this witness cosigns: one Ed25519 public key (hex) per line, as the log's operator
+# gives it to you out of band (`verdictlog pin-keys`, a contract, a signed email).
+# Restart the witness after editing. Later keys of these logs are followed through their
+# signed key changes; you don't need to add them.
+#
+# 3f1c...e9a0   # acme-health production ledger, added 2026-12-19

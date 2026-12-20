@@ -30,16 +30,20 @@ from sqlalchemy import select
 
 from . import merkle
 from .canonical import canonical_bytes
-from .keys import KeyRing, verify
-from .models import Checkpoint, Org, Record, Stream
+from .keys import KeyRing, KeyStore, verify
+from .models import Checkpoint, MerkleNode, Org, Record, Stream
 
 log = logging.getLogger("verdictlog.selfcheck")
 GENESIS = "0" * 64
 
 
-def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None]:
-    """Hash, chain link, leaf hash and ledger signature of every stored record, in order."""
+def verify_stream_records(records, keys: KeyRing | KeyStore) -> tuple[bool, int, str | None]:
+    """Hash, chain link, leaf hash and ledger signature of every stored record, in order. With a
+    KeyStore, a record signed by an org's own key must belong to that org, and once an org's key
+    has signed a record in the stream, every later record must be signed by that org's keys too."""
     prev = GENESIS
+    key_org = keys.key_org if isinstance(keys, KeyStore) else (lambda _kid: None)
+    own_keys_from = None
     for i, r in enumerate(records, start=1):
         entry = json.loads(r.entry_json)
         if entry.get("seq") != i or r.seq != i:
@@ -55,6 +59,23 @@ def verify_stream_records(records, keys: KeyRing) -> tuple[bool, int, str | None
         pub = keys.public_hex(r.key_id)
         if not pub or not verify(pub, bytes.fromhex(h), r.signature):
             return False, i - 1, f"record {i}: signature invalid"
+        owner = key_org(r.key_id)
+        if owner is not None and owner != entry.get("org"):
+            return (
+                False,
+                i - 1,
+                f"record {i}: signed with org {owner}'s key, but it belongs to {entry.get('org')}",
+            )
+        if owner is None and own_keys_from is not None:
+            return (
+                False,
+                i - 1,
+                (
+                    f"record {i}: signed with the log's key, but the org's own key signed from record {own_keys_from}"
+                ),
+            )
+        if owner is not None and own_keys_from is None:
+            own_keys_from = i
         prev = h
     return True, len(records), None
 
@@ -67,7 +88,7 @@ class SelfChecker:
     def __init__(
         self,
         session_factory,
-        keys: KeyRing,
+        keys: KeyRing | KeyStore,
         interval: int = 300,
         webhook_url: str = "",
         # An empty secret means webhooks are off, not a built-in password.
@@ -107,7 +128,7 @@ class SelfChecker:
         }
         ok, _n, err = verify_stream_records(rows, self.keys)
         if ok:
-            err = self._extra_checks(st, rows, head_seq, head_hash, cp)
+            err = self._extra_checks(st, rows, head_seq, head_hash, cp) or self._node_check(s, st, rows)
         if err:
             result.update(status="failed", error=err)
         else:
@@ -124,6 +145,8 @@ class SelfChecker:
         if cp is not None:
             body = json.loads(cp.body_json)
             pub = self.keys.public_hex(cp.key_id)
+            if isinstance(self.keys, KeyStore) and self.keys.key_org(cp.key_id):
+                pub = None  # checkpoints are the log's statements: an org key can't sign one
             if (
                 body.get("kind") != "checkpoint"
                 or body.get("tree_size") != cp.tree_size
@@ -147,6 +170,27 @@ class SelfChecker:
                     f"the first {size} records changed since the last self-check, though every signature "
                     "still checks: history was rewritten and re-signed with the ledger's key"
                 )
+        return None
+
+    @staticmethod
+    def _node_check(s, st: Stream, rows: list) -> str | None:
+        """Every stored Merkle node must be the one the records give: checkpoints and proofs use them."""
+        want = {
+            (lv, i): h.hex() for lv, i, h in merkle.perfect_nodes([bytes.fromhex(r.leaf_hash) for r in rows])
+        }
+        have = {
+            (lv, i): h
+            for lv, i, h in s.execute(
+                select(MerkleNode.level, MerkleNode.idx, MerkleNode.hash).where(MerkleNode.stream_id == st.id)
+            )
+        }
+        bad = sorted(k for k, h in have.items() if want.get(k) != h)  # a missing one is rebuilt on use
+        if bad:
+            level, idx = bad[0]
+            return (
+                f"{len(bad)} stored Merkle node(s) don't match the records (first: records "
+                f"{(idx << level) + 1}-{(idx + 1) << level}); proofs from this server would be wrong"
+            )
         return None
 
     def run(self, org_id: int | None = None) -> list[dict]:

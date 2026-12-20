@@ -10,8 +10,12 @@ All functions take and return raw 32-byte hashes.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable, Iterator
 
 EMPTY_ROOT = hashlib.sha256(b"").digest()
+
+# Hash of the perfect subtree of `size` leaves (a power of two) starting at leaf `start`.
+Subtree = Callable[[int, int], bytes]
 
 
 def leaf_hash(entry: bytes) -> bytes:
@@ -120,3 +124,86 @@ def verify_consistency(
         fn >>= 1
         sn >>= 1
     return fr == old_root and sr == new_root and sn == 0
+
+
+# ---------------------------------------------------------------- trees from stored subtrees
+# The same trees and proofs as above, computed from hashes of perfect subtrees instead of every
+# leaf. A tree of n leaves needs O(log n) subtree hashes for its root and O(log² n) for a proof.
+# Every perfect subtree the RFC 6962 split visits is aligned: it starts at a multiple of its size.
+
+
+def _mth(get: Subtree, start: int, n: int) -> bytes:
+    if n == 0:
+        return EMPTY_ROOT
+    if n & (n - 1) == 0:
+        return get(start, n)
+    k = _split(n)
+    return node_hash(_mth(get, start, k), _mth(get, start + k, n - k))
+
+
+def root_from(get: Subtree, size: int) -> bytes:
+    return _mth(get, 0, size)
+
+
+def _path(get: Subtree, index: int, start: int, n: int) -> list[bytes]:
+    if n == 1:
+        return []
+    k = _split(n)
+    if index < k:
+        return [*_path(get, index, start, k), _mth(get, start + k, n - k)]
+    return [*_path(get, index - k, start + k, n - k), _mth(get, start, k)]
+
+
+def inclusion_proof_from(get: Subtree, index: int, size: int) -> list[bytes]:
+    if not 0 <= index < size:
+        raise IndexError("leaf index out of range")
+    return _path(get, index, 0, size)
+
+
+def _subproof_from(get: Subtree, m: int, start: int, n: int, complete: bool) -> list[bytes]:
+    if m == n:
+        return [] if complete else [_mth(get, start, n)]
+    k = _split(n)
+    if m <= k:
+        return [*_subproof_from(get, m, start, k, complete), _mth(get, start + k, n - k)]
+    return [*_subproof_from(get, m - k, start + k, n - k, False), _mth(get, start, k)]
+
+
+def consistency_proof_from(get: Subtree, old_size: int, size: int) -> list[bytes]:
+    if not 0 < old_size <= size:
+        raise ValueError("old_size must be between 1 and the tree size")
+    if old_size == size:
+        return []
+    return _subproof_from(get, old_size, 0, size, True)
+
+
+def frontier(size: int) -> list[tuple[int, int]]:
+    """The perfect subtrees covering leaves [0, size), left to right, as (level, index):
+    level L, index j covers leaves [j * 2^L, (j + 1) * 2^L)."""
+    out, start = [], 0
+    for level in reversed(range(size.bit_length())):
+        if size >> level & 1:
+            out.append((level, start >> level))
+            start += 1 << level
+    return out
+
+
+def extend(front: list[tuple[int, int, bytes]], leaf: bytes) -> list[tuple[int, int, bytes]]:
+    """Add the next leaf to a frontier of (level, index, hash). Changes `front` in place and returns
+    the perfect subtrees of level 1 and up that the leaf completed."""
+    index = (front[-1][1] + 1) << front[-1][0] if front else 0
+    front.append((0, index, leaf))
+    made = []
+    while len(front) >= 2 and front[-1][0] == front[-2][0]:
+        (level, left_index, left), (_, _, right) = front[-2], front[-1]
+        node = (level + 1, left_index >> 1, node_hash(left, right))
+        front[-2:] = [node]
+        made.append(node)
+    return made
+
+
+def perfect_nodes(leaves: list[bytes]) -> Iterator[tuple[int, int, bytes]]:
+    """Every perfect subtree of level 1 and up in the tree of `leaves`, as (level, index, hash)."""
+    front: list[tuple[int, int, bytes]] = []
+    for leaf in leaves:
+        yield from extend(front, leaf)

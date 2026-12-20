@@ -45,3 +45,6 @@ verdictlog-verify.html
 *.swp
 .DS_Store
 Thumbs.db
+
+# a witness's real settings
+deploy/witness/witness.env

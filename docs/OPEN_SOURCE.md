@@ -35,7 +35,8 @@ workflow or a guarantee, charge for it.
 
 ## One product, open where it must be
 
-Verdictlog is sold as one product: prior-authorization cases prepared by AI, decided by a licensed
+Verdictlog is planned as one product (the commercial part is in development, not for sale yet):
+prior-authorization cases prepared by AI, decided by a licensed
 clinician and proven in the ledger. It has three layers:
 
 1. **The proof** (this repo, open) → the ledger, verifiers and witness, so buyers, auditors and

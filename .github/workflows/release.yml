@@ -5,12 +5,16 @@ name: release
 #   2. github:  creates a GitHub Release with the CHANGELOG.md notes and the built files
 #   3. docker:  publishes the image to ghcr.io/patil1707/verdictlog (version tag and latest)
 #   4. pypi:    publishes to PyPI
+#   5. npm:     publishes @verdictlog/client to npm, with provenance
 #
 # One-time PyPI setup on pypi.org: Account -> Publishing -> add a "pending publisher" with
 #   project: verdictlog, owner: Patil1707, repository: verdictlog, workflow: release.yml, environment: pypi
-# No API token is stored in GitHub: PyPI trusts this workflow directly (trusted publishing), and the
-# upload carries signed attestations of where it was built.
-# Until that setup is done, only the pypi job fails; the GitHub Release and Docker image still publish.
+# One-time npm setup: create the free "verdictlog" organization on npmjs.com, publish 0.2.0 once by
+#   hand (cd clients/typescript && npm login && npm publish), then in the package's settings add a
+#   trusted publisher: GitHub Actions, Patil1707/verdictlog, workflow release.yml, environment npm.
+# No API token is stored in GitHub: PyPI and npm trust this workflow directly (trusted publishing),
+# and the uploads carry signed attestations of where they were built.
+# Until that setup is done, only those jobs fail; the GitHub Release and Docker image still publish.
 
 on:
   push:
@@ -34,6 +38,8 @@ jobs:
         run: |
           v=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $v"; exit 1; }
+          n=$(python -c "import json;print(json.load(open('clients/typescript/package.json'))['version'])")
+          test "$n" = "$v" || { echo "clients/typescript is at $n, not $v"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Test
         run: |
@@ -120,3 +126,24 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  npm:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install -g npm@latest # trusted publishing needs npm 11.5.1 or later
+      - run: npm ci
+      - run: npm publish --access public

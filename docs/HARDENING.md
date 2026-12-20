@@ -18,11 +18,12 @@ servers by the same people, it proves nothing.
   cosigned fails.
 - Set `VL_LOG_ORIGIN` to this deployment's public name, so its checkpoints can't be confused with another
   deployment's at a shared witness.
+- [WITNESS.md](WITNESS.md) is a guide for whoever runs the witness: HTTPS, backups, key custody, alerts.
 
 ## 2. Run the server as a database role that can only insert
 
 Migration 0002 adds triggers that refuse UPDATE, DELETE and TRUNCATE of records, cosignatures and a
-checkpoint's signed columns. Only the owner of the tables can drop triggers, so the server must not
+checkpoint's signed columns (0003 and 0004 add them to stored Merkle nodes and timestamps). Only the owner of the tables can drop triggers, so the server must not
 connect as the owner:
 
 ```bash
@@ -37,7 +38,7 @@ psql -U owner -d verdictlog -f grants.sql
 VL_DATABASE_URL=postgresql+psycopg://verdictlog_app:...@db/verdictlog VL_AUTO_MIGRATE=false verdictlog serve
 ```
 
-The app role gets SELECT and INSERT on records, checkpoints and cosignatures, UPDATE of
+The app role gets SELECT and INSERT on records, stored Merkle nodes, checkpoints, cosignatures and timestamps, UPDATE of
 `checkpoints.witness_status` only, and what it needs on orgs, API keys, streams and rate counters. As that
 role, UPDATE/DELETE/TRUNCATE of records, dropping or disabling the triggers are all refused by Postgres.
 Keep the owner's credentials out of the application's environment, and log their use.
@@ -79,7 +80,35 @@ else can re-create it after an edit.
 - Rotate with `verdictlog rotate-signing-key`; old public keys stay published so old records still verify. Each change is published as a statement signed by the old key and the new one, which witnesses, verifiers and `verdictlog pin-keys` follow; restart the server to start signing with the new key.
 - Rotate on a schedule and after any suspected exposure. A stolen old key could sign a key change of its own; if that ever happens, the old key will have signed two successors and every verifier refuses both, which is your alarm.
 - Give auditors your keys through a second channel (the contract, a published page, or `verdictlog pin-keys --witness`), not only from the ledger itself.
-- Keys held in cloud key management or an HSM, so nobody can copy them, are on the roadmap.
+- Better: keep the key in AWS KMS, where it is generated and used inside FIPS 140-3 validated HSMs and
+  can't be exported. Create an asymmetric `ECC_NIST_EDWARDS25519` key with usage `SIGN_VERIFY`, give the
+  server's role only `kms:GetPublicKey` and `kms:Sign` on it, and set
+  `VL_SIGNING_KEYS=awskms:///alias/verdictlog` (`pip install "verdictlog[aws]"`). Existing file keys keep
+  verifying, and the move to KMS is published as a signed key change. To rotate, create a new KMS key and
+  add it to the end of the list. `verdictlog signing-keys` shows where each key is held. Other key stores
+  plug in through `verdictlog.kms.register_scheme`.
+- With KMS the key can't be stolen, but whoever can call `kms:Sign` can still sign. Restrict that role,
+  log its use with CloudTrail, and keep the witness at another organisation: it catches a rewrite even
+  if it was signed with your real key.
+
+## 6b. Give each customer their own key
+
+`verdictlog create-org-key acme` gives an org its own file key; `VL_ORG_SIGNING_KEYS` points at a key in
+the customer's own KMS account instead (they grant your server's role `kms:Sign` on it, and can revoke
+it). That key signs the org's records; checkpoints stay signed by the log. The customer pins their key
+and verifies with `verdictlog verify --org-keys acme-keys.json`: from the first record their key signed,
+a record signed with any other key fails, so the operator can't add to or rewrite that customer's history
+with the log's own key. The server's self-check enforces the same rule, and refuses a record signed with
+another org's key.
+
+## 6c. Timestamp checkpoints
+
+A checkpoint's `issued_at` is the log's own claim. Set `VL_TIMESTAMP_URLS` to one or more RFC 3161
+timestamp authorities (a commercial one such as DigiCert or Sectigo, a free one such as FreeTSA, or your
+own) and `VL_TIMESTAMP_ROOTS` to their root certificates: each checkpoint's hash is then signed by the
+authority's clock, tokens are checked before they are stored, and `verdictlog verify --tsa-roots
+roots.pem --min-timestamps 1` checks them independently. Records in a timestamped checkpoint can't be
+backdated past that time. An authority that is down doesn't stop checkpoints; it is asked again later.
 
 ## 6a. Give auditors a verifier that doesn't come from you
 

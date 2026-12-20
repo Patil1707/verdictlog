@@ -62,6 +62,19 @@ class Record(Base):
     signature: Mapped[str] = mapped_column(String(128))
 
 
+class MerkleNode(Base):
+    """The hash of a perfect Merkle subtree, level 1 and up: level L, index j covers records
+    j * 2^L + 1 .. (j + 1) * 2^L. Level 0 is records.leaf_hash. Written once, when the subtree's last
+    record is appended, so roots and proofs read O(log n) rows instead of every record. Derived from
+    the records: the self-check recomputes every node and reports any that differ."""
+
+    __tablename__ = "merkle_nodes"
+    stream_id: Mapped[int] = mapped_column(ForeignKey("streams.id"), primary_key=True)
+    level: Mapped[int] = mapped_column(Integer, primary_key=True)
+    idx: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    hash: Mapped[str] = mapped_column(String(64))
+
+
 class Checkpoint(Base):
     """A signed tree head: the Merkle root over records 1..tree_size."""
 
@@ -89,6 +102,19 @@ class Cosignature(Base):
     witness_url: Mapped[str] = mapped_column(String(300))
     body_json: Mapped[str] = mapped_column(Text)
     signature: Mapped[str] = mapped_column(String(128))
+    received_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Timestamp(Base):
+    """An RFC 3161 timestamp token over a checkpoint, from an outside timestamp authority."""
+
+    __tablename__ = "timestamps"
+    __table_args__ = (UniqueConstraint("checkpoint_id", "tsa_url"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    checkpoint_id: Mapped[int] = mapped_column(ForeignKey("checkpoints.id"), index=True)
+    tsa_url: Mapped[str] = mapped_column(String(300))
+    token: Mapped[str] = mapped_column(Text)  # base64 DER TimeStampResp, exactly as the TSA sent it
+    gen_time: Mapped[datetime] = mapped_column(DateTime)
     received_at: Mapped[datetime] = mapped_column(DateTime)
 
 

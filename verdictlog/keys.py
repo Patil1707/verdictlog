@@ -10,7 +10,11 @@ previous key signs (it authorises the change) and the new key signs (it proves
 the new key is held). A verifier that pinned an older key can follow the chain
 of statements to accept a genuine new key, and reject a key nobody vouched for.
 Statements are kept in "rotations.json" beside the keys.
-(Swap this class for a KMS/HSM-backed one in production deployments.)
+
+Keys can also live outside the directory, in a KMS or HSM, so the private key
+can't be copied: pass `external` key URIs (e.g. "awskms:///alias/verdictlog").
+They sign after the file keys, newest last, and moving from a file key to an
+external one is a signed rotation like any other. See verdictlog.kms.
 """
 
 from __future__ import annotations
@@ -20,9 +24,11 @@ import itertools
 import json
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Protocol
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -104,20 +110,49 @@ def follow_rotations(trusted: dict[str, str], statements) -> tuple[dict[str, str
     return keys, problems
 
 
+class Signer(Protocol):
+    """An Ed25519 key that can sign. The private part may live anywhere (a file, a KMS, an HSM)."""
+
+    @property
+    def public_raw(self) -> bytes: ...
+
+    def sign(self, message: bytes) -> bytes: ...
+
+
+class _FileSigner:
+    def __init__(self, private: Ed25519PrivateKey):
+        self._private = private
+        self.public_raw = private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+
+    def sign(self, message: bytes) -> bytes:
+        return self._private.sign(message)
+
+
 @dataclass
 class _Key:
     key_id: str
     generation: int
-    private: Ed25519PrivateKey
+    signer: Signer
     public_hex: str
+    source: str = "file"
 
 
 class KeyRing:
-    def __init__(self, directory: str | Path):
+    def __init__(self, directory: str | Path, external: Sequence[str | Signer] = ()):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name == "posix":
             os.chmod(self.dir, 0o700)  # private keys: owner only
+        self._external: list[tuple[str, Signer]] = []
+        for e in external:
+            if isinstance(e, str):
+                from .kms import signer_from_uri
+
+                self._external.append((e, signer_from_uri(e)))
+            else:
+                self._external.append((type(e).__name__, e))
         self._keys: dict[str, _Key] = {}
         self._load()
         if not self._keys:
@@ -127,6 +162,18 @@ class KeyRing:
 
     def _load(self):
         self._keys.clear()
+        self._load_files()
+        gen = max((k.generation for k in self._keys.values()), default=0)
+        for source, signer in self._external:
+            raw = bytes(signer.public_raw)
+            Ed25519PublicKey.from_public_bytes(raw)  # refuses anything that isn't an Ed25519 key
+            kid = key_id_for(raw)
+            if kid in self._keys:
+                raise ValueError(f"{source}: the same key is configured twice")
+            gen += 1
+            self._keys[kid] = _Key(kid, gen, signer, raw.hex(), source)
+
+    def _load_files(self):
         for p in self.dir.glob("*.pem"):
             m = _NAME.match(p.name)
             if not m:
@@ -138,10 +185,15 @@ class KeyRing:
             kid = key_id_for(raw)
             if kid != m.group(2):
                 raise ValueError(f"{p}: file name does not match its key")
-            self._keys[kid] = _Key(kid, int(m.group(1)), priv, raw.hex())
+            self._keys[kid] = _Key(kid, int(m.group(1)), _FileSigner(priv), raw.hex())
 
     def rotate(self) -> str:
         """Create a new signing key; it becomes active. Returns its key ID."""
+        if self._external:
+            raise ValueError(
+                "signing keys are held externally: create a new key there and add it to the end "
+                "of VL_SIGNING_KEYS; the rotation is signed on the next start"
+            )
         priv = Ed25519PrivateKey.generate()
         raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         kid = key_id_for(raw)
@@ -188,8 +240,8 @@ class KeyRing:
             added.append(
                 {
                     "body": body,
-                    "signature": prev.private.sign(d).hex(),
-                    "new_key_signature": new.private.sign(d).hex(),
+                    "signature": _sign_checked(prev, d),
+                    "new_key_signature": _sign_checked(new, d),
                 }
             )
         if added:
@@ -207,7 +259,7 @@ class KeyRing:
 
     def sign(self, message: bytes) -> tuple[str, str]:
         k = self.active
-        return k.key_id, k.private.sign(message).hex()
+        return k.key_id, _sign_checked(k, message)
 
     def public_keys(self) -> list[dict]:
         act = self.active.key_id
@@ -224,3 +276,88 @@ class KeyRing:
     def public_hex(self, key_id: str) -> str | None:
         k = self._keys.get(key_id)
         return k.public_hex if k else None
+
+    def describe(self) -> list[dict]:
+        """Where each key lives ("file" or its external URI), oldest first."""
+        return [
+            {"key_id": k.key_id, "source": k.source, "active": k is self.active}
+            for k in sorted(self._keys.values(), key=lambda k: k.generation)
+        ]
+
+
+_ORG = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+
+
+class KeyStore:
+    """The log's key ring plus a dedicated ring per customer org (per-customer signing keys).
+
+    The log ring signs checkpoints (tree heads), as a transparency log does. An org with its own
+    ring has its records signed by that ring, so a customer can hold the key in their own KMS
+    (bring your own key) and pin it; a verifier given `--org-keys` then refuses records of that
+    org signed by any other key, including the log operator's. Orgs without a ring keep using
+    the log ring. File rings live in <keys_dir>/orgs/<org slug>/; external ones are configured
+    with VL_ORG_SIGNING_KEYS, e.g. {"acme": ["awskms:///arn:aws:kms:...:key/..."]}.
+    """
+
+    def __init__(
+        self,
+        directory: str | Path,
+        external: Sequence[str | Signer] = (),
+        org_external: dict[str, Sequence[str | Signer]] | None = None,
+    ):
+        self.log = KeyRing(directory, external)
+        self.orgs_dir = Path(directory) / "orgs"
+        self._org_external = dict(org_external or {})
+        self._orgs: dict[str, KeyRing] = {}
+        on_disk = {p.name for p in self.orgs_dir.iterdir() if p.is_dir()} if self.orgs_dir.is_dir() else set()
+        for slug in sorted(on_disk | set(self._org_external)):
+            if not _ORG.match(slug):
+                raise ValueError(f"org signing keys: {slug!r} is not an org slug")
+            self._orgs[slug] = KeyRing(self.orgs_dir / slug, self._org_external.get(slug, ()))
+        shared = {k["key_id"] for k in self.log.public_keys()}
+        for slug, ring in self._orgs.items():
+            mine = {k["key_id"] for k in ring.public_keys()}
+            if mine & shared:
+                raise ValueError(f"org {slug}: a signing key is shared with the log or another org")
+            shared |= mine
+
+    def for_org(self, slug: str) -> KeyRing:
+        """The ring that signs `slug`'s records."""
+        return self._orgs.get(slug, self.log)
+
+    def org_ring(self, slug: str) -> KeyRing | None:
+        return self._orgs.get(slug)
+
+    def org_slugs(self) -> list[str]:
+        return sorted(self._orgs)
+
+    def create_org_ring(self, slug: str) -> KeyRing:
+        """Give `slug` its own file key ring (first key created now). Restart servers to use it."""
+        if not _ORG.match(slug):
+            raise ValueError(f"{slug!r} is not an org slug")
+        if slug in self._orgs:
+            raise ValueError(f"org {slug} already has its own signing keys")
+        self.orgs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._orgs[slug] = KeyRing(self.orgs_dir / slug)
+        return self._orgs[slug]
+
+    def public_hex(self, key_id: str) -> str | None:
+        for ring in (self.log, *self._orgs.values()):
+            pub = ring.public_hex(key_id)
+            if pub:
+                return pub
+        return None
+
+    def key_org(self, key_id: str) -> str | None:
+        """The org a key belongs to, or None for a log key (or an unknown one)."""
+        for slug, ring in self._orgs.items():
+            if ring.public_hex(key_id):
+                return slug
+        return None
+
+
+def _sign_checked(k: _Key, message: bytes) -> str:
+    sig = bytes(k.signer.sign(message)).hex()
+    if k.source != "file" and not verify(k.public_hex, message, sig):
+        raise RuntimeError(f"{k.source} returned a signature that doesn't verify with its public key")
+    return sig

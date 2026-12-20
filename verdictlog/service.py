@@ -13,22 +13,28 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import merkle
 from .canonical import canonical_bytes, sha256_hex
 from .keys import KeyRing
-from .models import ApiKey, Checkpoint, Cosignature, Org, Record, Stream
+from .models import ApiKey, Checkpoint, Cosignature, MerkleNode, Org, Record, Stream, Timestamp
 from .profiles import PROFILES
 from .reviewers import attestation_problem
 from .schema import Event, parse_timestamp
+
+log = logging.getLogger("verdictlog.service")
+T = TypeVar("T")
 
 GENESIS = "0" * 64
 SCOPES = {"events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"}
@@ -224,6 +230,7 @@ def _append_locked(
 ) -> list[tuple[Record, bool]]:
     stream = get_stream(s, org, stream_name, lock=True)
     events = [validate_event(stream, r, org.slug) for r in raw_events]
+    front: list[tuple[int, int, bytes]] | None = None
     out: list[tuple[Record, bool]] = []
     seen: dict[str, Record] = {}
     batch_enrolled: dict[str, list[dict]] = {}
@@ -279,7 +286,11 @@ def _append_locked(
             key_id=kid,
             signature=sig,
         )
+        if front is None:  # read before anything is added, so autoflush can't write half a batch
+            front = _frontier(s, stream, stream.head_seq)
         s.add(rec)
+        for level, idx, h in merkle.extend(front, bytes.fromhex(rec.leaf_hash)):
+            s.add(MerkleNode(stream_id=stream.id, level=level, idx=idx, hash=h.hex()))
         stream.head_seq, stream.head_hash = seq, entry_hash
         if ikey:
             seen[ikey] = rec
@@ -328,6 +339,96 @@ def _leaves(s: Session, stream: Stream, size: int) -> list[bytes]:
     return [bytes.fromhex(h) for h in rows]
 
 
+# ---------- the Merkle tree, from stored subtrees ----------
+def _key(start: int, size: int) -> tuple[int, int]:
+    return size.bit_length() - 1, start // size
+
+
+def _fetch_nodes(s: Session, stream: Stream, keys: set[tuple[int, int]]) -> dict[tuple[int, int], bytes]:
+    """Stored hashes for perfect subtrees (level, index); level 0 comes from the records."""
+    found: dict[tuple[int, int], bytes] = {}
+    by_level: dict[int, list[int]] = {}
+    for level, idx in keys:
+        by_level.setdefault(level, []).append(idx)
+    if seqs := [j + 1 for j in by_level.pop(0, [])]:
+        q = select(Record.seq, Record.leaf_hash).where(Record.stream_id == stream.id, Record.seq.in_(seqs))
+        found.update({(0, seq - 1): bytes.fromhex(h) for seq, h in s.execute(q)})
+    if by_level:
+        q2 = select(MerkleNode.level, MerkleNode.idx, MerkleNode.hash).where(
+            MerkleNode.stream_id == stream.id,
+            or_(*(and_(MerkleNode.level == lv, MerkleNode.idx.in_(ix)) for lv, ix in by_level.items())),
+        )
+        found.update({(lv, idx): bytes.fromhex(h) for lv, idx, h in s.execute(q2)})
+    return found
+
+
+def _subtree_from_records(s: Session, stream: Stream, start: int, size: int) -> bytes:
+    """A subtree hash the node table is missing, rebuilt from its records (slow but correct)."""
+    log.warning(
+        "stream %s: Merkle node for records %d-%d is missing; rebuilding it from the records",
+        stream.id,
+        start + 1,
+        start + size,
+    )
+    rows = s.scalars(
+        select(Record.leaf_hash)
+        .where(Record.stream_id == stream.id, Record.seq > start, Record.seq <= start + size)
+        .order_by(Record.seq)
+    ).all()
+    if len(rows) != size:
+        raise RuntimeError("record gap detected")
+    return merkle.root([bytes.fromhex(h) for h in rows])
+
+
+def _with_tree(s: Session, stream: Stream, compute: Callable[[merkle.Subtree], T]) -> T:
+    """Run `compute` (a root or proof from merkle.*_from) over the stored subtrees, fetching every
+    node it needs in one round of queries: the shape of the computation doesn't depend on the hashes,
+    so a first pass with placeholders finds the nodes."""
+    need: set[tuple[int, int]] = set()
+
+    def record(start: int, size: int) -> bytes:
+        need.add(_key(start, size))
+        return bytes(32)
+
+    compute(record)
+    nodes = _fetch_nodes(s, stream, need)
+
+    def get(start: int, size: int) -> bytes:
+        k = _key(start, size)
+        if k not in nodes:
+            nodes[k] = _subtree_from_records(s, stream, start, size)
+        return nodes[k]
+
+    return compute(get)
+
+
+def _frontier(s: Session, stream: Stream, size: int) -> list[tuple[int, int, bytes]]:
+    keys = merkle.frontier(size)
+    nodes = _fetch_nodes(s, stream, set(keys))
+    return [
+        (level, idx, nodes.get((level, idx)) or _subtree_from_records(s, stream, idx << level, 1 << level))
+        for level, idx in keys
+    ]
+
+
+def tree_root(s: Session, stream: Stream, size: int) -> bytes:
+    return _with_tree(s, stream, lambda get: merkle.root_from(get, size))
+
+
+def consistency_proof(s: Session, stream: Stream, old_size: int, size: int) -> list[bytes]:
+    return _with_tree(s, stream, lambda get: merkle.consistency_proof_from(get, old_size, size))
+
+
+def rebuild_merkle_nodes(s: Session, stream: Stream) -> int:
+    """Replace a stream's stored nodes with ones computed from its records. Returns how many.
+    The append-only guard refuses this; only a database owner (or a test playing one) can run it."""
+    s.query(MerkleNode).filter(MerkleNode.stream_id == stream.id).delete()
+    nodes = list(merkle.perfect_nodes(_leaves(s, stream, stream.head_seq)))
+    s.add_all(MerkleNode(stream_id=stream.id, level=lv, idx=i, hash=h.hex()) for lv, i, h in nodes)
+    s.flush()
+    return len(nodes)
+
+
 # ---------- checkpoints (signed tree heads) ----------
 def create_checkpoint(
     s: Session, keys: KeyRing, org: Org, stream: Stream, log_origin: str = "localhost"
@@ -337,7 +438,7 @@ def create_checkpoint(
     last = latest_checkpoint(s, stream)
     if size == 0 or (last and last.tree_size >= size):
         return None
-    root = merkle.root(_leaves(s, stream, size)).hex()
+    root = tree_root(s, stream, size).hex()
     now = utcnow()
     body = {
         "v": 1,
@@ -404,6 +505,18 @@ def export_checkpoint(cp: Checkpoint, s: Session | None = None) -> dict:
                 select(Cosignature).where(Cosignature.checkpoint_id == cp.id).order_by(Cosignature.id)
             )
         ]
+        stamps = s.scalars(
+            select(Timestamp).where(Timestamp.checkpoint_id == cp.id).order_by(Timestamp.id)
+        ).all()
+        if stamps:
+            out["timestamps"] = [
+                {
+                    "tsa_url": t.tsa_url,
+                    "token": t.token,
+                    "gen_time": t.gen_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                for t in stamps
+            ]
     return out
 
 
@@ -447,16 +560,34 @@ def add_cosignature(s: Session, cp: Checkpoint, witness_url: str, cos: dict) -> 
     return c
 
 
+def timestamp_urls_done(s: Session, cp: Checkpoint) -> set[str]:
+    return set(s.scalars(select(Timestamp.tsa_url).where(Timestamp.checkpoint_id == cp.id)))
+
+
+def add_timestamp(s: Session, cp: Checkpoint, tsa_url: str, token: str, gen_time: datetime) -> Timestamp:
+    t = Timestamp(
+        checkpoint_id=cp.id,
+        tsa_url=tsa_url,
+        token=token,
+        gen_time=gen_time.astimezone(timezone.utc).replace(tzinfo=None),
+        received_at=utcnow(),
+    )
+    s.add(t)
+    s.flush()
+    return t
+
+
 def inclusion(s: Session, stream: Stream, seq: int, tree_size: int | None = None) -> dict:
     cp = checkpoint_at(s, stream, tree_size) if tree_size else latest_checkpoint(s, stream)
     if not cp or seq > cp.tree_size or seq < 1:
         raise NotFound("record is not covered by a checkpoint yet")
-    leaves = _leaves(s, stream, cp.tree_size)
-    proof = merkle.inclusion_proof(seq - 1, leaves)
+    size = cp.tree_size
+    proof = _with_tree(s, stream, lambda get: merkle.inclusion_proof_from(get, seq - 1, size))
+    leaf = s.scalars(select(Record.leaf_hash).where(Record.stream_id == stream.id, Record.seq == seq)).one()
     return {
         "seq": seq,
-        "tree_size": cp.tree_size,
-        "leaf_hash": leaves[seq - 1].hex(),
+        "tree_size": size,
+        "leaf_hash": leaf,
         "proof": [p.hex() for p in proof],
         "checkpoint": export_checkpoint(cp, s),
     }
@@ -466,7 +597,7 @@ def consistency(s: Session, stream: Stream, old_size: int, new_size: int) -> dic
     old_cp, new_cp = checkpoint_at(s, stream, old_size), checkpoint_at(s, stream, new_size)
     if old_size > new_size:
         raise ValueError("old size must not exceed new size")
-    proof = merkle.consistency_proof(old_size, _leaves(s, stream, new_size))
+    proof = consistency_proof(s, stream, old_size, new_size)
     return {
         "old": export_checkpoint(old_cp, s),
         "new": export_checkpoint(new_cp, s),

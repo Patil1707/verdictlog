@@ -29,12 +29,12 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import Table, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__, guard, merkle, service
+from . import __version__, guard, service
 from .canonical import CanonicalError, canonical_bytes
 from .config import Settings
 from .db import make_engine
 from .errors import clean_errors, quiet_validation_errors
-from .keys import KeyRing, follow_rotations, key_id_for, verify
+from .keys import KeyStore, follow_rotations, key_id_for, verify
 from .migrate import LEDGER, current, ensure_schema
 from .models import Org, RateCounter, Stream
 from .profiles import PROFILES, describe, summarize
@@ -180,14 +180,17 @@ def validation_detail(e: ValidationError) -> list:
     return clean_errors(e.errors(include_url=False, include_input=False))
 
 
-def create_app(settings: Settings | None = None, witness_clients: dict | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, witness_clients: dict | None = None, tsa_client=None
+) -> FastAPI:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
     schema_action = ensure_schema(engine, LEDGER, auto_upgrade=settings.auto_migrate)
     if schema_action != "current":
         log.info("database schema %s (revision %s)", schema_action, current(engine, LEDGER))
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
-    keys = KeyRing(settings.keys_dir)
+    store = KeyStore(settings.keys_dir, settings.signing_keys, dict(settings.org_signing_keys))
+    keys = store.log  # signs checkpoints; each org's records are signed by store.for_org(slug)
     guarded = guard.is_installed(engine)
     if guarded is False:
         log.warning(
@@ -196,7 +199,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         )
     checker = SelfChecker(
         SessionLocal,
-        keys,
+        store,
         settings.self_check_interval_seconds,
         settings.alert_webhook_url,
         settings.alert_webhook_secret,
@@ -210,6 +213,17 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         if backend == "database"
         else RateLimiter(settings.rate_limit_per_minute)
     )
+
+    tsa_urls = settings.timestamp_urls
+    tsa_http = tsa_client or (httpx.Client(timeout=10) if tsa_urls else None)
+    tsa_certs = None
+    if tsa_urls:
+        from . import timestamps
+
+        timestamps.request(b"check")  # fail at start, not at the first checkpoint, if the extra is missing
+        if settings.timestamp_roots:
+            tsa_certs = timestamps.load_roots(settings.timestamp_roots)
+    tsa_down_until: dict[str, float] = {}
 
     witness_http = witness_clients or {u: httpx.Client(base_url=u, timeout=10) for u in settings.witness_urls}
     witness_down_until: dict[str, float] = {}  # a witness that just failed is skipped briefly, not hammered
@@ -285,10 +299,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                     proof = (
                         []
                         if old in (0, cp.tree_size)
-                        else [
-                            p.hex()
-                            for p in merkle.consistency_proof(old, service.leaves_for(s, st, cp.tree_size))
-                        ]
+                        else [p.hex() for p in service.consistency_proof(s, st, old, cp.tree_size)]
                     )
                     r = client.post(
                         "/v1/add-checkpoint",
@@ -335,6 +346,25 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         cp.witness_status = f"cosigned {got}/{len(witness_http)}"
         s.commit()
 
+    def timestamp_checkpoint(s: Session, cp, background: bool = False) -> None:
+        """Get an RFC 3161 timestamp on `cp` from each configured TSA that hasn't given one. Never raises."""
+        if not tsa_urls:
+            return
+        from . import timestamps
+
+        done = service.timestamp_urls_done(s, cp)
+        for url in tsa_urls:
+            if url in done or (background and tsa_down_until.get(url, 0) > time.monotonic()):
+                continue
+            try:
+                stamp = timestamps.fetch(tsa_http, url, cp.body_json.encode("utf-8"), tsa_certs)
+                service.add_timestamp(s, cp, url, stamp.token, stamp.gen_time)
+                s.commit()
+            except Exception as e:  # noqa: BLE001 - a TSA being down must not stop checkpointing
+                s.rollback()
+                tsa_down_until[url] = time.monotonic() + 30
+                log.warning("timestamp authority %s failed for checkpoint %s: %s", url, cp.tree_size, e)
+
     def checkpoint_all(background: bool = False) -> int:
         """Checkpoint every stream with new records, then (re)try witnesses on each latest checkpoint."""
         made = 0
@@ -353,6 +383,8 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
                         and not latest.witness_status.startswith(f"cosigned {len(witness_http)}/")
                     ):
                         witness_checkpoint(s, st, latest, background)
+                    if latest and tsa_urls:
+                        timestamp_checkpoint(s, latest, background)
                 except Exception:  # keep checkpointing the other streams
                     s.rollback()
                     log.exception("checkpoint of stream %s failed", st.id)
@@ -421,6 +453,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
     app.state.checkpoint_all = checkpoint_all
     app.state.self_checker = checker
     app.state.keys = keys  # the signing key ring (tests rotate it in place)
+    app.state.key_store = store
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -503,7 +536,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
 
     def append_or_422(s, org, name, events, ikeys):
         try:
-            return service.append(s, keys, org, name, events, ikeys)
+            return service.append(s, store.for_org(org.slug), org, name, events, ikeys)
         except ValidationError as e:
             raise HTTPException(422, validation_detail(e)) from None
         except ValueError as e:
@@ -523,8 +556,18 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         return {"ok": True, "version": __version__, "integrity": checker.overall()}
 
     @app.get("/v1/keys")
-    def public_keys():
-        return {"keys": keys.public_keys(), "rotations": keys.rotations()}
+    def public_keys(authorization: str | None = Header(None), s: Session = Depends(get_session)):
+        """The log's keys. With an API key, also the caller's org's own signing keys, if it has them."""
+        out = {"keys": keys.public_keys(), "rotations": keys.rotations()}
+        if authorization:
+            found = service.authenticate(s, authorization.removeprefix("Bearer ").strip())
+            if not found:
+                raise HTTPException(401, "missing or invalid API key", headers={"WWW-Authenticate": "Bearer"})
+            ring = store.org_ring(found[0].slug)
+            if ring:
+                out["keys"] = [*out["keys"], *({**k, "org": found[0].slug} for k in ring.public_keys())]
+                out["org_rotations"] = ring.rotations()
+        return out
 
     @app.get("/v1/profiles")
     def profiles():
@@ -645,6 +688,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
         if not cp:
             raise HTTPException(409, "stream is empty")
         witness_checkpoint(s, st, cp)
+        timestamp_checkpoint(s, cp)
         return JSONResponse(service.export_checkpoint(cp, s), status_code=201 if created else 200)
 
     @app.get("/v1/streams/{name}/checkpoints/latest")
@@ -703,7 +747,7 @@ def create_app(settings: Settings | None = None, witness_clients: dict | None = 
     def get_report(name: str, org=Depends(auth("records:read")), s: Session = Depends(get_session)):
         st = service.get_stream(s, org, name)
         rows = service.list_records(s, st, 0, 10**9)
-        ok, n, err = verify_stream_records(rows, keys)
+        ok, n, err = verify_stream_records(rows, store)
         items = [
             {
                 "seq": r.seq,

@@ -71,7 +71,7 @@ $("form").addEventListener("submit", async (ev) => {
 
     // Keys: pinned (extended only by signed key changes), else confirmed by the witness, else the server's word.
     stat.textContent = "fetching keys…";
-    const kdoc = await getJSON(`${base}/v1/keys`), served = await validKeys(kdoc);
+    const kdoc = await getJSON(`${base}/v1/keys`, apiKey), served = await validKeys(kdoc);
     const wdocs = {}, wtrust = {};
     for (const w of witnesses) {
       wdocs[w] = await getJSON(`${w}/v1/keys`);
@@ -82,7 +82,7 @@ $("form").addEventListener("submit", async (ev) => {
     if (pinnedLedger) {
       const swapped = Object.keys(pinnedLedger).filter((k) => k in served && served[k] !== pinnedLedger[k]);
       if (swapped.length) { line(false, `<strong>Key swapped.</strong> The ledger now serves different key(s) for ${swapped.map(esc).join(", ")} than you pinned`); return finish("The ledger's key was swapped."); }
-      const r = await followRotations(pinnedLedger, kdoc.rotations || []);
+      const r = await followRotations(pinnedLedger, [...(kdoc.rotations || []), ...(kdoc.org_rotations || [])]);
       for (const p of r.problems) line(false, esc(p));
       keys = r.keys;
       const added = Object.keys(keys).length - Object.keys(pinnedLedger).length;

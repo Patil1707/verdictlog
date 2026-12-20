@@ -93,7 +93,9 @@ def wipe_stream():
     cps = [r["id"] for r in rows("SELECT id FROM checkpoints WHERE stream_id = ?", sid)]
     for cid in cps:
         con.execute("DELETE FROM cosignatures WHERE checkpoint_id = ?", (cid,))
+        con.execute("DELETE FROM timestamps WHERE checkpoint_id = ?", (cid,))
     con.execute("DELETE FROM checkpoints WHERE stream_id = ?", (sid,))
+    con.execute("DELETE FROM merkle_nodes WHERE stream_id = ?", (sid,))
     con.execute("DELETE FROM records WHERE stream_id = ?", (sid,))
 
 
@@ -103,8 +105,8 @@ if a.undo:
     saved = json.loads(backup.read_text(encoding="utf-8"))
     run(remove_sql("sqlite"))
     wipe_stream()
-    for table in ("records", "checkpoints", "cosignatures"):
-        for row in saved[table]:
+    for table in ("records", "merkle_nodes", "checkpoints", "cosignatures", "timestamps"):
+        for row in saved.get(table, []):
             insert(table, row)
     con.execute(
         "UPDATE streams SET head_seq = ?, head_hash = ? WHERE id = ?",
@@ -126,9 +128,13 @@ if backup.exists():
     sys.exit("already rewritten; run with --undo first")
 
 records = rows("SELECT * FROM records WHERE stream_id = ? ORDER BY seq", sid)
+nodes = rows("SELECT * FROM merkle_nodes WHERE stream_id = ? ORDER BY level, idx", sid)
 checkpoints = rows("SELECT * FROM checkpoints WHERE stream_id = ? ORDER BY tree_size", sid)
 cosignatures = rows(
     "SELECT c.* FROM cosignatures c JOIN checkpoints k ON k.id = c.checkpoint_id WHERE k.stream_id = ?", sid
+)
+stamps = rows(
+    "SELECT t.* FROM timestamps t JOIN checkpoints k ON k.id = t.checkpoint_id WHERE k.stream_id = ?", sid
 )
 events = [json.loads(r["entry_json"])["event"] for r in records]
 
@@ -240,8 +246,10 @@ backup.write_text(
             "head_seq": stream["head_seq"],
             "head_hash": stream["head_hash"],
             "records": records,
+            "merkle_nodes": nodes,
             "checkpoints": checkpoints,
             "cosignatures": cosignatures,
+            "timestamps": stamps,
         }
     ),
     encoding="utf-8",
@@ -257,6 +265,8 @@ run(remove_sql("sqlite"))
 wipe_stream()
 for row in new_rows:
     insert("records", row)
+for level, idx, h in merkle.perfect_nodes(leaves):  # the server's stored tree, rebuilt to match
+    insert("merkle_nodes", {"stream_id": sid, "level": level, "idx": idx, "hash": h.hex()})
 insert(
     "checkpoints",
     {

@@ -1,0 +1,76 @@
+{
+  "secret": "test-secret-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "cases": [
+    {
+      "name": "text",
+      "value": "chart text",
+      "purpose": null,
+      "digest": "bc22be9e79bd2d32481de911b00bac58cbb1ecccb99bc9c390a8d501eecd9e5f"
+    },
+    {
+      "name": "text_purpose",
+      "value": "M-1001",
+      "purpose": "member_id",
+      "digest": "46096dbace9d92a5ca5c6ab1bb15d42dc17454ca04e2ea8769e785a0c8822230"
+    },
+    {
+      "name": "unicode",
+      "value": "Dr. Müller — 東京 😀",
+      "purpose": "clinical_notes",
+      "digest": "cf3e21862aee15c98e609d11fce91b792692ad2b655babacda354d9379ac575e"
+    },
+    {
+      "name": "nested",
+      "value": {
+        "b": {
+          "z": 1,
+          "a": [
+            3,
+            {
+              "y": true,
+              "x": null
+            }
+          ]
+        },
+        "a": "é"
+      },
+      "purpose": "clinical_inputs",
+      "digest": "557757a501f214f8c912f0637f873d3a34840d6a1c3c7fd2debda94a8953246e"
+    },
+    {
+      "name": "list",
+      "value": [
+        1,
+        "two",
+        {
+          "k": "v"
+        }
+      ],
+      "purpose": null,
+      "digest": "9d5b83e63a7d2fff845722c43c2a6e7b86f235c14f86df779bee3dc65d147707"
+    },
+    {
+      "name": "control",
+      "value": "line1\nline2\t\u0001 ",
+      "purpose": null,
+      "digest": "b14e71a84c9c22e2ebc8c6dc8bf1afc15b146e86a30b012481fe676ebc485034"
+    },
+    {
+      "name": "object_with_unicode_keys",
+      "value": {
+        "ñ": 1,
+        "n": 2,
+        "😀": 3,
+        "": 4
+      },
+      "purpose": "attrs",
+      "digest": "0025a1eef641205fb831bc0613e6754c9dd41fc99b943d438e368ac32b7318f2"
+    },
+    {
+      "name": "empty",
+      "value": {},
+      "purpose": null,
+      "digest": "0eb9182390a80bf06574b96f27be1dd5864b2f5c50db0628db3e1488501d3c70"
+    }
+  ]
+}

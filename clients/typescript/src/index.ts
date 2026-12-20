@@ -71,14 +71,55 @@ export class Fingerprinter {
     return key;
   }
 
+  /** HMAC-SHA256 fingerprint. Objects and arrays are serialised exactly as the Python client does
+   * (`json.dumps(value, sort_keys=True, separators=(",", ":"))`), so both give the same digest.
+   * Use whole numbers only: Python and JavaScript print some fractions differently. */
   digest(value: string | Buffer | unknown, purpose?: string): string {
     let data: Buffer;
     if (Buffer.isBuffer(value)) data = value;
     else if (typeof value === "string") data = Buffer.from(value, "utf8");
-    else data = Buffer.from(JSON.stringify(value, Object.keys(value as object).sort()), "utf8");
+    else data = Buffer.from(pythonJson(value), "utf8");
     const key = purpose ? this.keyFor(purpose) : this.secret;
     return createHmac("sha256", key).update(data).digest("hex");
   }
+}
+
+function byCodePoint(a: string, b: string): number {
+  const x = Array.from(a), y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!;
+    if (d) return d;
+  }
+  return x.length - y.length;
+}
+
+/** Python's `json.dumps(v, sort_keys=True, separators=(",", ":"))`, including `ensure_ascii`. */
+export function pythonJson(v: unknown): string {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new Error("cannot fingerprint NaN or Infinity");
+    return String(v);
+  }
+  if (typeof v === "string") {
+    return JSON.stringify(v).replace(
+      /[\u007f-\uffff]/g,
+      (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+    );
+  }
+  if (Array.isArray(v)) return "[" + v.map(pythonJson).join(",") + "]";
+  if (typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return (
+      "{" +
+      Object.keys(o)
+        .sort(byCodePoint)
+        .map((k) => pythonJson(k) + ":" + pythonJson(o[k]))
+        .join(",") +
+      "}"
+    );
+  }
+  throw new Error(`cannot fingerprint a ${typeof v}`);
 }
 
 export type ClientOptions = {
@@ -138,6 +179,7 @@ export class Verdictlog {
         last = new VerdictlogError(res.status, await res.text());
       } catch (e) {
         clearTimeout(timer);
+        if (e instanceof VerdictlogError) throw e; // the server answered; retrying won't change it
         last = e;
         if (attempt === this.retries) throw e;
       }
