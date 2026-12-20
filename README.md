@@ -27,7 +27,7 @@ Ordinary logs can be edited by anyone with database access. Verdictlog records c
 ## 60-second quickstart
 
 ```bash
-pip install "git+https://github.com/Patil1707/verdictlog"    # soon: pip install verdictlog
+pip install verdictlog
 verdictlog demo
 ```
 
