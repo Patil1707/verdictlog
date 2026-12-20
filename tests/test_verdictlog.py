@@ -289,3 +289,14 @@ def test_console_is_served_and_demo_command_sets_up(tmp_path):
         f["unlicensed_reviewer"] == 1
         and "case-1008" in next(x for x in rep["findings"] if x["rule"] == "unlicensed_reviewer")["subjects"]
     )
+
+
+def test_cli_version(capsys):
+    import pytest
+
+    from verdictlog import __version__
+    from verdictlog.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0 and capsys.readouterr().out.strip() == f"verdictlog {__version__}"

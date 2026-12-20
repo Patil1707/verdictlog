@@ -1,6 +1,6 @@
 name: release
 
-# Runs when a version tag is pushed, e.g. `git tag v0.1.0 && git push origin v0.1.0`:
+# Runs when a version tag is pushed, e.g. `git tag v0.2.1 && git push origin v0.2.1`:
 #   1. build:   checks the tag matches pyproject.toml, runs the tests, builds the wheel and sdist
 #   2. github:  creates a GitHub Release with the CHANGELOG.md notes and the built files
 #   3. docker:  publishes the image to ghcr.io/patil1707/verdictlog (version tag and latest)

@@ -4,6 +4,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `verdictlog --version`.
+
+### Changed
+
+- The README installs extras from PyPI (`pip install "verdictlog[langchain]"`) and uses absolute links, so the PyPI and npm pages show its images and links.
+- Dependabot also updates the TypeScript client's dependencies.
+
 ## [0.2.1] - 2026-12-19
 
 ### Changed

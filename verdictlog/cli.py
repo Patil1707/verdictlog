@@ -36,6 +36,8 @@ import argparse
 import sys
 from collections.abc import Collection
 
+from verdictlog import __version__
+
 ALL_SCOPES = ["events:write", "records:read", "checkpoints:write", "streams:admin", "reviewers:admin"]
 
 
@@ -979,6 +981,7 @@ def main(argv=None) -> int:
         return page_main(argv[1:])
 
     p = argparse.ArgumentParser(prog="verdictlog", description="Tamper-evident records of AI decisions.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("demo", help="set up sample data and open the web console")
     a.add_argument("--port", type=int, default=8030)

@@ -1,12 +1,12 @@
 # Verdictlog
 
-[![tests](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg) [![M8ven Score](https://m8ven.ai/badge/mcp/patil1707/verdictlog?variant=verified)](https://m8ven.ai/mcp/patil1707/verdictlog?s=readme)
+[![tests](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml/badge.svg)](https://github.com/Patil1707/verdictlog/actions/workflows/tests.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/Patil1707/verdictlog/blob/main/LICENSE) [![PyPI](https://img.shields.io/pypi/v/verdictlog.svg)](https://pypi.org/project/verdictlog/) [![npm](https://img.shields.io/npm/v/@verdictlog/client.svg)](https://www.npmjs.com/package/@verdictlog/client) ![python](https://img.shields.io/badge/python-3.10%2B-blue.svg) [![M8ven Score](https://m8ven.ai/badge/mcp/patil1707/verdictlog?variant=verified)](https://m8ven.ai/mcp/patil1707/verdictlog?s=readme)
 
 **Prove what your AI did.** Verdictlog is an open-source, tamper-evident record of AI decisions. Every AI recommendation, human review and final decision is hash-chained, signed and committed to a Merkle log. Outside witnesses cosign it, so nobody can quietly rewrite history, including whoever runs the ledger.
 
 Anyone can verify the records on their own machine, without trusting the server: with the command-line verifier or a standalone verify page, using keys they pinned or that the outside witness confirms.
 
-![Verdictlog console: compliance findings, a case timeline, an inclusion proof and in-browser verification](docs/images/console.gif)
+![Verdictlog console: compliance findings, a case timeline, an inclusion proof and in-browser verification](https://raw.githubusercontent.com/Patil1707/verdictlog/main/docs/images/console.gif)
 
 ```
  your AI agent ──► Verdictlog ──► signed checkpoints ──► outside witness cosigns
@@ -39,7 +39,7 @@ logs yourself, witness included. Data lives in `./verdictlog-demo`; delete the f
 Your browser opens the console, already signed in, with two AI-assisted prior-authorization streams:
 
 - `prior-auth`: a short synthetic story with one of each problem planted
-- `ca-imr-cases`: **120 real California appeal cases** (health-plan denials that went to Independent Medical Review, from the [DMHC's open data](https://lab.data.ca.gov/dataset/independent-medical-review-imr-determinations-trend), CC BY). The case types and appeal outcomes are real (two in three of these denials were overturned); the AI recommendations, reviewers and review times are synthetic. See [verdictlog/demo_data/README.md](verdictlog/demo_data/README.md).
+- `ca-imr-cases`: **120 real California appeal cases** (health-plan denials that went to Independent Medical Review, from the [DMHC's open data](https://lab.data.ca.gov/dataset/independent-medical-review-imr-determinations-trend), CC BY). The case types and appeal outcomes are real (two in three of these denials were overturned); the AI recommendations, reviewers and review times are synthetic. See [verdictlog/demo_data/README.md](https://github.com/Patil1707/verdictlog/blob/main/verdictlog/demo_data/README.md).
 
 You'll see:
 
@@ -50,7 +50,7 @@ You'll see:
 
 ### Try it with your own agent
 
-With the demo running, [examples/my_agent.py](examples/my_agent.py) plays the part of your integration:
+With the demo running, [examples/my_agent.py](https://github.com/Patil1707/verdictlog/blob/main/examples/my_agent.py) plays the part of your integration:
 it creates a `my-agent` stream, enrols a clinician with her own signing key, records five cases (a clean
 denial, a denial with no clinician, a 20-second "rubber stamp", a clinician who overrules the AI, and a
 review sent live that claims 8 minutes but took 3 seconds on the ledger's own clock), keeps the ledger's
@@ -63,7 +63,7 @@ python examples/my_agent.py
 
 ### A MedGemma 2 agent on the record
 
-[examples/medgemma_prior_auth.py](examples/medgemma_prior_auth.py) runs Google's open medical model
+[examples/medgemma_prior_auth.py](https://github.com/Patil1707/verdictlog/blob/main/examples/medgemma_prior_auth.py) runs Google's open medical model
 [MedGemma 2](https://research.google/blog/introducing-medgemma-2-our-most-capable-open-model-for-health-ai-developers/)
 as a prior-authorization agent. It reads three synthetic requests through FHIR tools and recommends a decision for
 each, citing the policy criteria. Every model call, tool call and recommendation is recorded as fingerprints, and
@@ -79,10 +79,10 @@ python examples/medgemma_prior_auth.py
 
 To see tampering caught, two scripts play a dishonest insider against the demo's database (each has `--undo`):
 
-- [examples/insider_edit.py](examples/insider_edit.py) rewrites a 35-second review as 6 minutes. The database
+- [examples/insider_edit.py](https://github.com/Patil1707/verdictlog/blob/main/examples/insider_edit.py) rewrites a 35-second review as 6 minutes. The database
   refuses at first; the insider drops its guard, as a database owner can, and edits anyway. `verdictlog verify`,
   the console and the demo's self-check all report the record that no longer matches.
-- [examples/insider_rewrite.py](examples/insider_rewrite.py) is the smarter insider who also holds the ledger's
+- [examples/insider_rewrite.py](https://github.com/Patil1707/verdictlog/blob/main/examples/insider_rewrite.py) is the smarter insider who also holds the ledger's
   signing key: it erases an embarrassing case (or `--mode edit` changes a signed review), then re-chains and
   re-signs every record and checkpoint, so all the ledger's signatures check again. The outside witness still
   catches it (`verdictlog verify --witness ...`), as do the running server's self-check, the doctor's own
@@ -140,7 +140,7 @@ different weights"** when one label covers more than one digest.
 ### LangChain / LangGraph
 
 ```bash
-pip install -e ".[langchain]"
+pip install "verdictlog[langchain]"
 ```
 
 ```python
@@ -162,7 +162,7 @@ Every tool call is logged as `action.requested` before it runs and `action.execu
 ### OpenAI Chat Completions
 
 ```bash
-pip install -e ".[openai]"   # or: pip install openai
+pip install "verdictlog[openai]"   # or: pip install openai
 ```
 
 ```python
@@ -191,7 +191,7 @@ tool_msgs = vl.run_tools(resp, {"refund": lambda order_id, amount: f"ok {order_i
 ### CrewAI
 
 ```bash
-pip install -e ".[crewai]"   # or: pip install crewai
+pip install "verdictlog[crewai]"   # or: pip install crewai
 ```
 
 ```python
@@ -210,7 +210,7 @@ crew.kickoff(inputs={...})
 ### OpenAI Agents SDK
 
 ```bash
-pip install -e ".[agents]"
+pip install "verdictlog[agents]"
 ```
 
 ```python
@@ -259,7 +259,7 @@ Put the recording proxy in front of any MCP server. The agent sees the same tool
 }
 ```
 
-This works in Claude Desktop, Cursor and any other MCP client (`pip install -e ".[mcp]"`). With `--fail-closed`, a call that can't be recorded is refused, so nothing the agent does is off the record. The agent can't edit what was logged.
+This works in Claude Desktop, Cursor and any other MCP client (`pip install "verdictlog[mcp]"`). With `--fail-closed`, a call that can't be recorded is refused, so nothing the agent does is off the record. The agent can't edit what was logged.
 
 There is also an MCP server that gives an agent tools to log its own decisions and check the record (`record_decision`, `compliance_report`, `verify_log`):
 
@@ -328,7 +328,7 @@ Settings come from environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VL_DATABASE_URL` | `sqlite:///./data/verdictlog.db` | SQLite or Postgres (`pip install -e ".[postgres]"`) |
+| `VL_DATABASE_URL` | `sqlite:///./data/verdictlog.db` | SQLite or Postgres (`pip install "verdictlog[postgres]"`) |
 | `VL_KEYS_DIR` | `./data/verdictlog_keys` | Ed25519 signing keys (rotate with `verdictlog rotate-signing-key`) |
 | `VL_SIGNING_KEYS` | (none) | Signing keys held in a KMS instead, oldest first, e.g. `awskms:///alias/verdictlog` (`pip install "verdictlog[aws]"`). The private key never leaves the KMS; moving from file keys is a signed key change |
 | `VL_ORG_SIGNING_KEYS` | (none) | Per-customer keys held in the customer's own KMS, as JSON: `{"acme": ["awskms:///arn:aws:kms:..."]}`. Or give an org a file key with `verdictlog create-org-key acme` |
@@ -366,7 +366,7 @@ The witness:
 - refuses rollbacks and forks, and keeps them as evidence at `GET /v1/evidence`
 - trusts a new ledger key only through the ledger's signed key changes, and publishes the ledger keys it trusts at `GET /v1/keys`, so verifiers can confirm a ledger's keys with a second party
 
-To run one for other people, with HTTPS and backups, see [docs/WITNESS.md](docs/WITNESS.md) and [`deploy/witness/`](deploy/witness/).
+To run one for other people, with HTTPS and backups, see [docs/WITNESS.md](https://github.com/Patil1707/verdictlog/blob/main/docs/WITNESS.md) and [`deploy/witness/`](https://github.com/Patil1707/verdictlog/tree/main/deploy/witness).
 
 ### Certified timestamps
 
@@ -394,7 +394,7 @@ Use it for testing, demos and self-hosting. It isn't mapped to a specific state 
 
 `us.prior_auth.v2` keeps those checks (the short-review check now counts clinicians only, and is a signal to look closer, not a verdict) and adds **proof of clinical review**: see the next section.
 
-Rule packs that track individual state and federal requirements as they change, such as California SB 1120, are maintained separately and plug in as installable packages. See [docs/RULE_PACKS.md](docs/RULE_PACKS.md) to write your own, and run `verdictlog profiles` to list what's installed.
+Rule packs that track individual state and federal requirements as they change, such as California SB 1120, are maintained separately and plug in as installable packages. See [docs/RULE_PACKS.md](https://github.com/Patil1707/verdictlog/blob/main/docs/RULE_PACKS.md) to write your own, and run `verdictlog profiles` to list what's installed.
 
 ## Proof of clinical review
 
@@ -412,7 +412,7 @@ Laws such as California SB 1120 say only a licensed physician or other qualified
 The passkey signs a fingerprint of the exact decision in one specific log: the WebAuthn challenge is `SHA-256("verdictlog.review/v2\n" + org + "/" + stream + "\n" + canonical decision)`. Anyone can later check the reviewer approved those exact words, for that organisation's record, with the user verified by biometric or PIN, on the enrolled site, without trusting the server.
 
 - In the console, open a stream and choose **Reviewer sign-off**: enroll a passkey, then review and sign a decision. The page recomputes the challenge itself before asking the passkey to sign.
-- From your own app: `POST /v1/streams/{name}/events/prepare` with the draft review returns the normalized event and its challenge. Recompute the challenge, show the reviewer the decision, call `navigator.credentials.get` with it, then post the event with an `attestation` of `alg: "webauthn"` (see the [spec](docs/SPEC.md)).
+- From your own app: `POST /v1/streams/{name}/events/prepare` with the draft review returns the normalized event and its challenge. Recompute the challenge, show the reviewer the decision, call `navigator.credentials.get` with it, then post the event with an `attestation` of `alg: "webauthn"` (see the [spec](https://github.com/Patil1707/verdictlog/blob/main/docs/SPEC.md)).
 
 Enrolling reviewers and recording credential checks need an API key with the `reviewers:admin` scope, so the system that writes decisions can't also vouch for who the reviewers are. The ledger refuses a signed review unless the key was enrolled for that reviewer earlier in the same stream, and refuses the same signed review twice.
 
@@ -480,7 +480,7 @@ bytes. The goal is that **no single party can change history, or lie, without le
 | A system leaves a case out entirely | Not detectable from the log alone; compare the case list from the system of record with the ledger: [`verdictlog completeness`](#completeness-catch-omitted-cases) |
 
 For production, run the witness at a different organisation, run the server as a database role that can
-only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-check.
+only insert (see [docs/HARDENING.md](https://github.com/Patil1707/verdictlog/blob/main/docs/HARDENING.md)), and alert on the self-check.
 
 ## Security
 
@@ -497,7 +497,7 @@ only insert (see [docs/HARDENING.md](docs/HARDENING.md)), and alert on the self-
 - The console is served with a strict Content-Security-Policy and can't be framed.
 - Run the server behind HTTPS (a reverse proxy or your hosting provider): it doesn't terminate TLS itself.
 
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). What the software records and where data goes is set out in [PRIVACY.md](PRIVACY.md).
+Report vulnerabilities privately as described in [SECURITY.md](https://github.com/Patil1707/verdictlog/blob/main/SECURITY.md). What the software records and where data goes is set out in [PRIVACY.md](https://github.com/Patil1707/verdictlog/blob/main/PRIVACY.md).
 
 ## How it works
 
@@ -512,10 +512,10 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Wha
 | Reviewer signatures | W3C WebAuthn passkeys (ES256, EdDSA) bound to the exact decision, or Ed25519 |
 | Privacy | No personal data in events; HMAC-SHA256 fingerprints made client-side, with a separate HKDF-derived key per purpose |
 | Schema changes | Alembic migrations, checked against the models in CI on SQLite and Postgres |
-| Event spec | [`verdictlog.event/v1`](docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`, `us.prior_auth.v2`) |
-| Rule packs | Installable plug-ins with versions and legal references ([docs/RULE_PACKS.md](docs/RULE_PACKS.md)) |
+| Event spec | [`verdictlog.event/v1`](https://github.com/Patil1707/verdictlog/blob/main/docs/SPEC.md) with industry profiles (`generic.v1`, `us.prior_auth.v1`, `us.prior_auth.v2`) |
+| Rule packs | Installable plug-ins with versions and legal references ([docs/RULE_PACKS.md](https://github.com/Patil1707/verdictlog/blob/main/docs/RULE_PACKS.md)) |
 
-Read the full [specification](docs/SPEC.md).
+Read the full [specification](https://github.com/Patil1707/verdictlog/blob/main/docs/SPEC.md).
 
 ## API
 
@@ -563,11 +563,11 @@ Exit code `1` if any expected subject is missing.
 
 ## Open source vs commercial
 
-Verdictlog is one product with an open core. This repository is its proof layer: the ledger, the verifiers, the witness and the adapters, open so that anyone can check the records without trusting whoever runs them. A commercial product is in development on top of it: a prior-authorization review desk where AI prepares each case and a licensed clinician decides, with maintained state rule packs, a hosted ledger and managed witnesses. It is not available yet. See [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md) for what stays open.
+Verdictlog is one product with an open core. This repository is its proof layer: the ledger, the verifiers, the witness and the adapters, open so that anyone can check the records without trusting whoever runs them. A commercial product is in development on top of it: a prior-authorization review desk where AI prepares each case and a licensed clinician decides, with maintained state rule packs, a hosted ledger and managed witnesses. It is not available yet. See [docs/OPEN_SOURCE.md](https://github.com/Patil1707/verdictlog/blob/main/docs/OPEN_SOURCE.md) for what stays open.
 
 ## CI verification
 
-Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/`](action/)):
+Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/`](https://github.com/Patil1707/verdictlog/tree/main/action)):
 
 ```yaml
 - uses: Patil1707/verdictlog/action@main
@@ -583,17 +583,19 @@ Pin keys once, then verify a stream on a schedule from GitHub Actions ([`action/
 
 | Path | What |
 |---|---|
-| [`clients/typescript/`](clients/typescript/) | Node 18+ client (`log`, `report`, `Fingerprinter`): `npm install @verdictlog/client` |
-| [`examples/rulepacks/lending/`](examples/rulepacks/lending/) | Community profile `us.lending.adverse_action.v1` |
-| [`examples/rulepacks/hiring/`](examples/rulepacks/hiring/) | Community profile `us.hiring.screening.v1` |
-| [`deploy/helm/verdictlog/`](deploy/helm/verdictlog/) | Helm chart (ledger + witness + Postgres) |
-| [`deploy/witness/`](deploy/witness/) | A public witness with HTTPS (Docker Compose + Caddy), see [docs/WITNESS.md](docs/WITNESS.md) |
-| [`verdictlog/integrations/openai.py`](verdictlog/integrations/openai.py) | OpenAI Chat Completions wrapper |
-| [`verdictlog/integrations/openai_agents.py`](verdictlog/integrations/openai_agents.py) | OpenAI Agents SDK RunHooks |
-| [`verdictlog/integrations/crewai.py`](verdictlog/integrations/crewai.py) | CrewAI step/task callbacks |
-| [`verdictlog/integrations/fastapi.py`](verdictlog/integrations/fastapi.py) | FastAPI HTTP recording middleware |
-| [`docs/RULE_PACKS.md`](docs/RULE_PACKS.md) | How to publish your own compliance profiles |
-| [`docs/OPEN_SOURCE.md`](docs/OPEN_SOURCE.md) | What to open vs keep commercial |
+| [`clients/typescript/`](https://github.com/Patil1707/verdictlog/tree/main/clients/typescript) | Node 18+ client (`log`, `report`, `Fingerprinter`): `npm install @verdictlog/client` |
+| [`examples/rulepacks/lending/`](https://github.com/Patil1707/verdictlog/tree/main/examples/rulepacks/lending) | Community profile `us.lending.adverse_action.v1` |
+| [`examples/rulepacks/hiring/`](https://github.com/Patil1707/verdictlog/tree/main/examples/rulepacks/hiring) | Community profile `us.hiring.screening.v1` |
+| [`deploy/helm/verdictlog/`](https://github.com/Patil1707/verdictlog/tree/main/deploy/helm/verdictlog) | Helm chart (ledger + witness + Postgres) |
+| [`deploy/witness/`](https://github.com/Patil1707/verdictlog/tree/main/deploy/witness) | A public witness with HTTPS (Docker Compose + Caddy), see [docs/WITNESS.md](https://github.com/Patil1707/verdictlog/blob/main/docs/WITNESS.md) |
+| [`verdictlog/integrations/openai.py`](https://github.com/Patil1707/verdictlog/blob/main/verdictlog/integrations/openai.py) | OpenAI Chat Completions wrapper |
+| [`verdictlog/integrations/openai_agents.py`](https://github.com/Patil1707/verdictlog/blob/main/verdictlog/integrations/openai_agents.py) | OpenAI Agents SDK RunHooks |
+| [`verdictlog/integrations/crewai.py`](https://github.com/Patil1707/verdictlog/blob/main/verdictlog/integrations/crewai.py) | CrewAI step/task callbacks |
+| [`verdictlog/integrations/fastapi.py`](https://github.com/Patil1707/verdictlog/blob/main/verdictlog/integrations/fastapi.py) | FastAPI HTTP recording middleware |
+| [`docs/RULE_PACKS.md`](https://github.com/Patil1707/verdictlog/blob/main/docs/RULE_PACKS.md) | How to publish your own compliance profiles |
+| [`docs/OPEN_SOURCE.md`](https://github.com/Patil1707/verdictlog/blob/main/docs/OPEN_SOURCE.md) | What to open vs keep commercial |
+
+To try the example rule packs, from a clone of this repository:
 
 ```bash
 pip install -e examples/rulepacks/lending
@@ -615,7 +617,7 @@ Tested on Linux, Windows and macOS, Python 3.10 to 3.13, on SQLite and Postgres,
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). In short:
+See [CONTRIBUTING.md](https://github.com/Patil1707/verdictlog/blob/main/CONTRIBUTING.md). In short:
 
 ```bash
 pip install -e ".[dev]"
@@ -625,4 +627,4 @@ VL_TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/postgres pytest   
 
 ## License
 
-Apache-2.0. Copyright 2026 Piyush Patil. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. Copyright 2026 Piyush Patil. See [LICENSE](https://github.com/Patil1707/verdictlog/blob/main/LICENSE) and [NOTICE](https://github.com/Patil1707/verdictlog/blob/main/NOTICE).

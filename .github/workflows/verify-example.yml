@@ -12,7 +12,7 @@ jobs:
     if: ${{ vars.VL_VERIFY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify Verdictlog stream
         uses: ./action
         with:
@@ -24,7 +24,7 @@ jobs:
           min-cosignatures: "1"
           state-file: verify-state.json
       - name: Keep verify state
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: verify-state
           path: verify-state.json
