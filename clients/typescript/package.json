@@ -18,7 +18,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/",
+    "test": "npm run build && node --test test/client.test.mjs",
     "prepublishOnly": "npm test"
   },
   "publishConfig": {
